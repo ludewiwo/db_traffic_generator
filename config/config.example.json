@@ -1,0 +1,136 @@
+{
+  "databases": {
+    "oracle": {
+      "enabled": false,
+      "host": "localhost",
+      "port": 1521,
+      "service_name": "ORCL",
+      "username": "testuser",
+      "password": "your_password_here",
+      "schema_owner": "testuser",
+      "parallel_users": [
+        {
+          "username": "TEST_USER_1",
+          "password": "your_password_here",
+          "schema_owner": "testuser",
+          "user_label": "oracle-user-2"
+        },
+        {
+          "username": "TEST_USER_2",
+          "password": "your_password_here",
+          "schema_owner": "testuser",
+          "user_label": "oracle-user-3"
+        }
+      ]
+    },
+    "postgres": {
+      "enabled": true,
+      "host": "localhost",
+      "port": 5432,
+      "database": "testdb",
+      "username": "testuser",
+      "password": "your_password_here",
+      "schema_owner": "testuser",
+      "parallel_users": [
+        {
+          "username": "testuser2",
+          "password": "your_password_here",
+          "schema_owner": "testuser",
+          "user_label": "postgres-user-2"
+        }
+      ]
+    },
+    "db2": {
+      "enabled": false,
+      "host": "localhost",
+      "port": 50000,
+      "database": "testdb",
+      "username": "testuser",
+      "password": "your_password_here",
+      "schema_owner": "testuser",
+      "parallel_users": [
+        {
+          "username": "testuser2",
+          "password": "your_password_here",
+          "schema_owner": "testuser",
+          "user_label": "db2-user-2"
+        }
+      ]
+    }
+  },
+  "test_parameters": {
+    "execution_time_minutes": 10,
+    "run_databases_in_parallel": false,
+    "dataset_size": 100000,
+    "operations": {
+      "select": {
+        "enabled": true,
+        "percentage": 25
+      },
+      "insert": {
+        "enabled": true,
+        "percentage": 20
+      },
+      "update": {
+        "enabled": true,
+        "percentage": 15
+      },
+      "delete": {
+        "enabled": true,
+        "percentage": 10
+      },
+      "procedure": {
+        "enabled": true,
+        "percentage": 10
+      },
+      "function": {
+        "enabled": true,
+        "percentage": 5
+      },
+      "ddl_create": {
+        "enabled": false,
+        "percentage": 5
+      },
+      "ddl_drop": {
+        "enabled": false,
+        "percentage": 2
+      },
+      "ddl_alter": {
+        "enabled": false,
+        "percentage": 3
+      },
+      "dcl_grant": {
+        "enabled": false,
+        "percentage": 2
+      },
+      "dcl_revoke": {
+        "enabled": false,
+        "percentage": 2
+      },
+      "create_role": {
+        "enabled": false,
+        "percentage": 1
+      },
+      "drop_role": {
+        "enabled": false,
+        "percentage": 1
+      },
+      "create_user": {
+        "enabled": false,
+        "percentage": 2
+      },
+      "drop_user": {
+        "enabled": false,
+        "percentage": 2
+      }
+    },
+    "batch_size": 1000,
+    "commit_frequency": 100
+  },
+  "output": {
+    "results_dir": "results",
+    "format": ["json", "csv"],
+    "timestamp_format": "%Y%m%d_%H%M%S",
+    "console_output": true
+  }
+}

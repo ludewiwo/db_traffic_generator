@@ -1,0 +1,30 @@
+# Database Performance Testing Tool - Python Dependencies
+
+# Database Drivers
+oracledb>=26.1.0          # Oracle database driver (python-oracledb)
+                          # THIS TOOL USES THIN MODE EXCLUSIVELY
+                          # ✅ Pure Python implementation - NO Oracle Client required
+                          # ✅ Works immediately after pip install
+                          # ✅ No additional software installation needed
+                          # ✅ Supports Oracle Database 12.1 and later
+                          #
+                          # Thin mode is the default and recommended mode for this tool.
+                          # No configuration needed - it just works!
+
+psycopg2-binary>=2.9.13   # PostgreSQL database driver
+                          # Note: psycopg2-binary includes all dependencies
+                          # No additional native client installation required
+
+ibm_db>=3.3.0             # IBM DB2 native database driver
+                          # ✅ Official IBM driver - native performance
+                          # ✅ Automatically downloads and configures client clidriver
+                          # ✅ No native database client or Java/JDBC setup required
+                          # ✅ Cross-platform compatible (Linux, Windows, macOS)
+                          #
+                          # Supports secure TLS 1.2+ connections out of the box.
+
+# Data Generation
+Faker>=40.54.0            # Generate realistic test data
+
+# Utilities
+python-dateutil>=4.0.0    # Date/time utilities

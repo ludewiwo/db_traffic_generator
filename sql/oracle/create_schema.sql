@@ -1,0 +1,209 @@
+-- Oracle Database Schema Creation Script
+-- Car Ordering Domain Schema
+
+-- Commit any pending transactions first to release locks
+COMMIT;
+
+-- Drop tables with CASCADE CONSTRAINTS (ignore if not exists)
+BEGIN EXECUTE IMMEDIATE 'DROP TABLE order_timeline CASCADE CONSTRAINTS'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -942 AND SQLCODE != -54 THEN RAISE; END IF; END;
+/
+BEGIN EXECUTE IMMEDIATE 'DROP TABLE car_orders CASCADE CONSTRAINTS'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -942 AND SQLCODE != -54 THEN RAISE; END IF; END;
+/
+BEGIN EXECUTE IMMEDIATE 'DROP TABLE customers CASCADE CONSTRAINTS'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -942 AND SQLCODE != -54 THEN RAISE; END IF; END;
+/
+BEGIN EXECUTE IMMEDIATE 'DROP TABLE car_models CASCADE CONSTRAINTS'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -942 AND SQLCODE != -54 THEN RAISE; END IF; END;
+/
+BEGIN EXECUTE IMMEDIATE 'DROP TABLE car_colors CASCADE CONSTRAINTS'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -942 AND SQLCODE != -54 THEN RAISE; END IF; END;
+/
+BEGIN EXECUTE IMMEDIATE 'DROP TABLE vendors CASCADE CONSTRAINTS'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -942 AND SQLCODE != -54 THEN RAISE; END IF; END;
+/
+
+-- Commit after drops to release any locks
+COMMIT;
+
+BEGIN EXECUTE IMMEDIATE 'DROP SEQUENCE customers_seq'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -2289 THEN RAISE; END IF; END;
+/
+BEGIN EXECUTE IMMEDIATE 'DROP SEQUENCE vendors_seq'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -2289 THEN RAISE; END IF; END;
+/
+BEGIN EXECUTE IMMEDIATE 'DROP SEQUENCE car_models_seq'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -2289 THEN RAISE; END IF; END;
+/
+BEGIN EXECUTE IMMEDIATE 'DROP SEQUENCE car_colors_seq'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -2289 THEN RAISE; END IF; END;
+/
+BEGIN EXECUTE IMMEDIATE 'DROP SEQUENCE car_orders_seq'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -2289 THEN RAISE; END IF; END;
+/
+BEGIN EXECUTE IMMEDIATE 'DROP SEQUENCE order_timeline_seq'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -2289 THEN RAISE; END IF; END;
+/
+
+CREATE SEQUENCE customers_seq START WITH 1 INCREMENT BY 1 NOCACHE NOCYCLE;
+CREATE SEQUENCE vendors_seq START WITH 1 INCREMENT BY 1 NOCACHE NOCYCLE;
+CREATE SEQUENCE car_models_seq START WITH 1 INCREMENT BY 1 NOCACHE NOCYCLE;
+CREATE SEQUENCE car_colors_seq START WITH 1 INCREMENT BY 1 NOCACHE NOCYCLE;
+CREATE SEQUENCE car_orders_seq START WITH 1 INCREMENT BY 1 NOCACHE NOCYCLE;
+CREATE SEQUENCE order_timeline_seq START WITH 1 INCREMENT BY 1 NOCACHE NOCYCLE;
+
+CREATE TABLE customers (
+    id NUMBER(19) PRIMARY KEY,
+    full_name VARCHAR2(120) NOT NULL,
+    email VARCHAR2(150) NOT NULL,
+    phone_number VARCHAR2(40),
+    street_address VARCHAR2(200),
+    city VARCHAR2(100),
+    country VARCHAR2(100),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE vendors (
+    id NUMBER(19) PRIMARY KEY,
+    vendor_name VARCHAR2(120) NOT NULL UNIQUE,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE car_models (
+    id NUMBER(19) PRIMARY KEY,
+    brand VARCHAR2(80) NOT NULL,
+    model_name VARCHAR2(80) NOT NULL,
+    model_year NUMBER(4) NOT NULL,
+    base_price NUMBER(12,2) NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE car_colors (
+    id NUMBER(19) PRIMARY KEY,
+    color_name VARCHAR2(50) NOT NULL UNIQUE
+);
+
+CREATE TABLE car_orders (
+    id NUMBER(19) PRIMARY KEY,
+    customer_id NUMBER(19) NOT NULL,
+    vendor_id NUMBER(19) NOT NULL,
+    car_model_id NUMBER(19) NOT NULL,
+    color_id NUMBER(19) NOT NULL,
+    order_date TIMESTAMP NOT NULL,
+    delivery_date TIMESTAMP,
+    payment_date TIMESTAMP,
+    status VARCHAR2(20) NOT NULL CHECK (status IN ('ORDERED', 'DELIVERED', 'PAID')),
+    total_price NUMBER(12,2) NOT NULL,
+    quantity NUMBER(4) DEFAULT 1 NOT NULL,
+    customer_note VARCHAR2(500),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_orders_customer FOREIGN KEY (customer_id) REFERENCES customers(id),
+    CONSTRAINT fk_orders_vendor FOREIGN KEY (vendor_id) REFERENCES vendors(id),
+    CONSTRAINT fk_orders_model FOREIGN KEY (car_model_id) REFERENCES car_models(id),
+    CONSTRAINT fk_orders_color FOREIGN KEY (color_id) REFERENCES car_colors(id)
+);
+
+CREATE TABLE order_timeline (
+    id NUMBER(19) PRIMARY KEY,
+    order_id NUMBER(19) NOT NULL,
+    event_status VARCHAR2(20) NOT NULL CHECK (event_status IN ('ORDERED', 'DELIVERED', 'PAID')),
+    event_time TIMESTAMP NOT NULL,
+    notes VARCHAR2(500),
+    CONSTRAINT fk_timeline_order FOREIGN KEY (order_id) REFERENCES car_orders(id) ON DELETE CASCADE
+);
+
+CREATE INDEX idx_customers_email ON customers(email);
+CREATE INDEX idx_car_models_brand_model ON car_models(brand, model_name);
+CREATE INDEX idx_car_orders_customer ON car_orders(customer_id);
+CREATE INDEX idx_car_orders_vendor ON car_orders(vendor_id);
+CREATE INDEX idx_car_orders_status ON car_orders(status);
+CREATE INDEX idx_car_orders_color ON car_orders(color_id);
+CREATE INDEX idx_order_timeline_order ON order_timeline(order_id);
+CREATE INDEX idx_order_timeline_status_time ON order_timeline(event_status, event_time);
+
+CREATE OR REPLACE TRIGGER customers_bir
+BEFORE INSERT ON customers
+FOR EACH ROW
+BEGIN
+    IF :NEW.id IS NULL THEN
+        SELECT customers_seq.NEXTVAL INTO :NEW.id FROM dual;
+    END IF;
+END;
+/
+
+CREATE OR REPLACE TRIGGER vendors_bir
+BEFORE INSERT ON vendors
+FOR EACH ROW
+BEGIN
+    IF :NEW.id IS NULL THEN
+        SELECT vendors_seq.NEXTVAL INTO :NEW.id FROM dual;
+    END IF;
+END;
+/
+
+CREATE OR REPLACE TRIGGER car_models_bir
+BEFORE INSERT ON car_models
+FOR EACH ROW
+BEGIN
+    IF :NEW.id IS NULL THEN
+        SELECT car_models_seq.NEXTVAL INTO :NEW.id FROM dual;
+    END IF;
+END;
+/
+
+CREATE OR REPLACE TRIGGER car_colors_bir
+BEFORE INSERT ON car_colors
+FOR EACH ROW
+BEGIN
+    IF :NEW.id IS NULL THEN
+        SELECT car_colors_seq.NEXTVAL INTO :NEW.id FROM dual;
+    END IF;
+END;
+/
+
+CREATE OR REPLACE TRIGGER car_orders_bir
+BEFORE INSERT ON car_orders
+FOR EACH ROW
+BEGIN
+    IF :NEW.id IS NULL THEN
+        SELECT car_orders_seq.NEXTVAL INTO :NEW.id FROM dual;
+    END IF;
+
+    IF :NEW.status IN ('DELIVERED', 'PAID') AND :NEW.delivery_date IS NULL THEN
+        :NEW.delivery_date := CURRENT_TIMESTAMP;
+    END IF;
+
+    IF :NEW.status = 'PAID' AND :NEW.payment_date IS NULL THEN
+        :NEW.payment_date := CURRENT_TIMESTAMP;
+    END IF;
+END;
+/
+
+CREATE OR REPLACE TRIGGER order_timeline_bir
+BEFORE INSERT ON order_timeline
+FOR EACH ROW
+BEGIN
+    IF :NEW.id IS NULL THEN
+        SELECT order_timeline_seq.NEXTVAL INTO :NEW.id FROM dual;
+    END IF;
+END;
+/
+
+CREATE OR REPLACE TRIGGER customers_bur
+BEFORE UPDATE ON customers
+FOR EACH ROW
+BEGIN
+    :NEW.updated_at := CURRENT_TIMESTAMP;
+END;
+/
+
+CREATE OR REPLACE TRIGGER car_orders_bur
+BEFORE UPDATE ON car_orders
+FOR EACH ROW
+BEGIN
+    :NEW.updated_at := CURRENT_TIMESTAMP;
+
+    IF :NEW.status IN ('DELIVERED', 'PAID') AND :NEW.delivery_date IS NULL THEN
+        :NEW.delivery_date := CURRENT_TIMESTAMP;
+    END IF;
+
+    IF :NEW.status = 'PAID' AND :NEW.payment_date IS NULL THEN
+        :NEW.payment_date := CURRENT_TIMESTAMP;
+    END IF;
+END;
+/
+
+COMMIT;
+
+-- Made with Bob
