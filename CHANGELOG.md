@@ -23,21 +23,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **GUI**: "Configure Parallel Users" dialog per database
 
 ### Changed
+- **GUI Results tab** lists only readable reports: empty (0 operations), incomplete or damaged files are hidden
+  (the status bar shows how many). Only the summary is read when a report is opened, so reports of several hundred
+  MB open at once instead of being loaded completely. A report without CSV no longer raises an error
+- **GUI "Manual Cleanup..." button** on the Results tab: runs `manual_cleanup.py` for one or all connections and shows the output
+- **GUI buttons** are dark blue with white text (contrast 8.7:1) and have hover, pressed and disabled states
 - **Result files**: report files in `results/` older than `output.retention_days` (default 10 days, GUI field "Keep results (days)") are deleted at the start of every run
 - **Test user cleanup**: users generated during a run (`test_user_<HHMMSS>_<nnn>`) are now found in the
   database catalog (`pg_roles` on PostgreSQL, `all_users` on Oracle) and dropped at the end of the run.
   This also removes users whose in-run `DROP USER` failed silently. Users configured in the
   configuration file (for example `TEST_USER_1`) are never touched.
-- Cleanup runs in a `finally` block, so it also runs after an exception or Ctrl+C
-  (with Ctrl+C the workers finish first, so cleanup starts after the configured execution time at the latest)
-- Created users are tracked per database type
+- Cleanup runs in a `finally` block, so it also runs after an exception, Ctrl+C or SIGTERM
+- **Graceful stop**: the first Ctrl+C or SIGTERM stops the workers and the data seeding within moments, then the
+  test objects are cleaned up and the reports are written for the work done so far. A second Ctrl+C aborts
+  immediately (exit code 130) without cleanup
+- **GUI "Stop Test"** now ends the test with the cleanup. While it cleans up, the button becomes **Force Stop**
+  (kills the process without cleanup); **Start Test** is enabled when the process has ended
+- Created test objects are tracked per connection
 - Test duration is configured with `execution_time_minutes`
 - Operation mix is configured with `operations` (`enabled` and `percentage` per operation)
 - Python 3.10 or higher is required
 - Documentation refreshed to match the current code
-
-### Known limitations
-- **GUI "Stop Test"** terminates the process (SIGTERM) without running the cleanup. Run `python manual_cleanup.py` afterwards.
 
 ### Security
 - Removed hardcoded credentials from `manual_cleanup.py`, `check_test_objects.py`, `test_oracle_encrypted.py`

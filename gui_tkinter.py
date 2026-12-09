@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import threading
+import queue
 import subprocess
 import time
 from datetime import datetime
@@ -35,12 +36,14 @@ class DatabaseTestGUI:
         # Test process
         self.test_process = None
         self.test_running = False
+        self.stop_requested = False
         
         # Results data
         self.current_result = None
         self.all_operations_data = []
         
         # Create GUI
+        self.apply_button_style()
         self.create_menu()
         self.create_notebook()
         self.create_status_bar()
@@ -48,6 +51,26 @@ class DatabaseTestGUI:
         # Load initial data
         self.load_config_to_ui()
         
+    # Dark buttons with white text (contrast ratio 8.7:1 with white text)
+    BUTTON_BG = '#1f4e79'
+    BUTTON_BG_ACTIVE = '#2b6cb0'     # mouse over
+    BUTTON_BG_PRESSED = '#12304d'
+    BUTTON_BG_DISABLED = '#6b7280'
+    BUTTON_FG = '#ffffff'
+    BUTTON_FG_DISABLED = '#e5e7eb'
+
+    def apply_button_style(self):
+        """Give all buttons a dark background so they stand out from the window."""
+        style = ttk.Style(self.root)
+        style.configure('TButton', background=self.BUTTON_BG, foreground=self.BUTTON_FG,
+                        padding=(10, 4), borderwidth=1, relief='raised', focuscolor=self.BUTTON_FG)
+        style.map('TButton',
+                  background=[('disabled', self.BUTTON_BG_DISABLED),
+                              ('pressed', self.BUTTON_BG_PRESSED),
+                              ('active', self.BUTTON_BG_ACTIVE)],
+                  foreground=[('disabled', self.BUTTON_FG_DISABLED)],
+                  relief=[('pressed', 'sunken')])
+
     def create_menu(self):
         """Create menu bar."""
         menubar = tk.Menu(self.root)
@@ -588,6 +611,10 @@ class DatabaseTestGUI:
         ttk.Button(list_frame, text="Refresh Results",
                   command=self.refresh_results).pack(pady=5)
         
+        # Manual cleanup of leftover test objects
+        ttk.Button(list_frame, text="Manual Cleanup...",
+                  command=self.open_manual_cleanup).pack(pady=5)
+        
         # Result display (right side)
         display_frame = ttk.Frame(results_frame)
         display_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=5, pady=5)
@@ -813,7 +840,8 @@ class DatabaseTestGUI:
         
         # Update UI
         self.start_btn.config(state=tk.DISABLED)
-        self.stop_btn.config(state=tk.NORMAL)
+        self.stop_btn.config(state=tk.NORMAL, text="Stop Test")
+        self.stop_requested = False
         self.test_running = True
         
         # Clear status
@@ -854,7 +882,7 @@ class DatabaseTestGUI:
             
             # Test completed
             self.status_text.config(state=tk.NORMAL)
-            self.status_text.insert(tk.END, f"\nTest completed at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+            self.status_text.insert(tk.END, f"\nTest {'stopped' if getattr(self, 'stop_requested', False) else 'completed'} at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
             self.status_text.config(state=tk.DISABLED)
             
         except Exception as e:
@@ -863,20 +891,47 @@ class DatabaseTestGUI:
             self.status_text.config(state=tk.DISABLED)
             
         finally:
+            was_stopped = getattr(self, 'stop_requested', False)
             self.test_running = False
+            self.stop_requested = False
             self.start_btn.config(state=tk.NORMAL)
-            self.stop_btn.config(state=tk.DISABLED)
-            self.update_status("Test completed")
+            self.stop_btn.config(state=tk.DISABLED, text="Stop Test")
+            self.update_status("Test stopped" if was_stopped else "Test completed")
             self.refresh_results()
             
     def stop_test(self):
-        """Stop running test."""
-        if self.test_process:
-            self.test_process.terminate()
-            self.test_running = False
-            self.start_btn.config(state=tk.NORMAL)
-            self.stop_btn.config(state=tk.DISABLED)
-            self.update_status("Test stopped")
+        """
+        Stop the running test.
+
+        The first click sends SIGTERM: main.py ends the workers, cleans up the test objects
+        (tables, views, indexes, roles, test_user_* users) and writes the reports. The
+        Start button is enabled again when the process has ended. A second click
+        ("Force Stop") kills the process at once, without the cleanup.
+        """
+        process = self.test_process
+        if not process or process.poll() is not None:
+            return
+        
+        if getattr(self, 'stop_requested', False):
+            process.kill()
+            self.append_status("\nForce stop: process killed, test objects were NOT cleaned up. "
+                               "Run 'python manual_cleanup.py' to remove them.\n")
+            self.update_status("Test killed (no cleanup)")
+            return
+        
+        self.stop_requested = True
+        process.terminate()
+        self.stop_btn.config(text="Force Stop")
+        self.append_status("\nStop requested: waiting for the test to clean up the test objects "
+                           "(click Force Stop to kill the process without cleanup)...\n")
+        self.update_status("Stopping test, cleaning up...")
+
+    def append_status(self, text):
+        """Add a line to the test status window."""
+        self.status_text.config(state=tk.NORMAL)
+        self.status_text.insert(tk.END, text)
+        self.status_text.see(tk.END)
+        self.status_text.config(state=tk.DISABLED)
             
     def refresh_logs(self):
         """Refresh log display."""
@@ -901,22 +956,88 @@ class DatabaseTestGUI:
         except Exception as e:
             messagebox.showerror("Error", f"Failed to load logs: {str(e)}")
             
+    # The JSON report is written as {"summary": {...}, "detailed_metrics": [...]}. The summary is
+    # at the start of the file, the (possibly very large) detail list follows it.
+    RESULT_DETAILS_MARKER = '"detailed_metrics"'
+    RESULT_HEAD_LIMIT = 8 * 1024 * 1024     # the summary is read from the first 8 MB at most
+    
+    @classmethod
+    def read_result_summary(cls, filepath):
+        """
+        Read only the summary of a JSON report, without loading the detailed metrics.
+
+        Returns {'summary': {...}} or None if the file is not a readable report: not valid JSON,
+        cut off (for example when the process was killed while writing), no summary, or a summary
+        without any operation.
+        """
+        try:
+            size = os.path.getsize(filepath)
+            with open(filepath, 'r', encoding='utf-8') as f:
+                head = ''
+                while len(head) < cls.RESULT_HEAD_LIMIT and cls.RESULT_DETAILS_MARKER not in head:
+                    chunk = f.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    head += chunk
+            
+            position = head.find(cls.RESULT_DETAILS_MARKER)
+            if position >= 0:
+                # A complete report ends with the closing brace of the document
+                with open(filepath, 'rb') as f:
+                    f.seek(max(0, size - 64))
+                    if not f.read().rstrip().endswith(b'}'):
+                        return None
+                head = head[:position].rstrip()
+                data = json.loads(head.rstrip(',') + '}')
+            elif size <= cls.RESULT_HEAD_LIMIT:
+                data = json.loads(head)
+            else:
+                return None
+            
+            summary = data.get('summary') if isinstance(data, dict) else None
+            if (not isinstance(summary, dict) or not summary.get('total_operations')
+                    or not summary.get('operations_by_type')):
+                return None
+            return {'summary': summary}
+        except (OSError, ValueError, MemoryError):
+            return None
+    
+    def find_result_files(self):
+        """
+        Return (readable, unreadable) lists of JSON report paths in the results directory,
+        newest first. The check is cached per file (modification time and size).
+        """
+        if not hasattr(self, '_result_check_cache'):
+            self._result_check_cache = {}
+        results_dir = Path('results')
+        if not results_dir.exists():
+            return [], []
+        
+        readable, unreadable = [], []
+        files = sorted(results_dir.glob('performance_test_*.json'), key=os.path.getmtime, reverse=True)
+        for file in files:
+            stat = file.stat()
+            key = (stat.st_mtime, stat.st_size)
+            cached = self._result_check_cache.get(file.name)
+            if cached is None or cached[0] != key:
+                cached = (key, self.read_result_summary(file) is not None)
+                self._result_check_cache[file.name] = cached
+            (readable if cached[1] else unreadable).append(file)
+        return readable, unreadable
+    
     def refresh_results(self):
-        """Refresh results list."""
+        """Refresh the results list. Reports that cannot be read are not listed."""
         try:
             self.results_listbox.delete(0, tk.END)
             
-            results_dir = Path('results')
-            if not results_dir.exists():
-                return
-                
-            # Get all result files
-            result_files = sorted(results_dir.glob('performance_test_*.json'), 
-                                key=os.path.getmtime, reverse=True)
-            
-            for file in result_files:
+            readable, unreadable = self.find_result_files()
+            for file in readable:
                 self.results_listbox.insert(tk.END, file.name)
-                
+            
+            # The status bar does not exist yet while the window is being built
+            if unreadable and hasattr(self, 'status_bar'):
+                self.update_status(f"{len(readable)} results listed, {len(unreadable)} unreadable "
+                                   "(empty or incomplete) result file(s) hidden")
         except Exception as e:
             messagebox.showerror("Error", f"Failed to load results: {str(e)}")
             
@@ -941,11 +1062,14 @@ class DatabaseTestGUI:
             self.update_status(f"Loading {filename}...")
             self.root.update()
             
-            # Only load the summary part, not detailed_metrics to save memory
-            with open(filepath, 'r') as f:
-                data = json.load(f)
-                # Only keep summary, discard detailed_metrics to save memory
-                self.current_result = {'summary': data.get('summary', {})}
+            # Only the summary is read; the detailed metrics (up to hundreds of MB) are skipped
+            result = self.read_result_summary(filepath)
+            if result is None:
+                messagebox.showwarning("Warning", f"{filename} is empty or incomplete and cannot be shown.")
+                self.update_status(f"{filename} is not readable")
+                self.refresh_results()
+                return
+            self.current_result = result
             
             # Update summary view
             self.update_summary_view()
@@ -1023,6 +1147,13 @@ class DatabaseTestGUI:
         try:
             import csv
             import os
+            
+            if not filepath.exists():
+                # Reports written with format ["json"] have no CSV with the single operations
+                self.all_operations_data = []
+                self.filter_operations()
+                self.update_status(f"No operations file ({csv_filename}); the summary is shown")
+                return
             
             # Check file size
             file_size_mb = os.path.getsize(filepath) / (1024 * 1024)
@@ -1153,6 +1284,131 @@ class DatabaseTestGUI:
         for index, (val, item) in enumerate(items):
             self.ops_tree.move(item, '', index)
             
+    def get_cleanup_connections(self):
+        """Names of the connections stored in the configuration file that have a supported type."""
+        with open(self.config_path, 'r') as f:
+            databases = json.load(f).get('databases', {})
+        return [name for name, conn_config in databases.items()
+                if str(conn_config.get('type') or name).lower() in self.CONNECTION_TYPES]
+        
+    def open_manual_cleanup(self):
+        """
+        Dialog that runs manual_cleanup.py for one connection (or all of them) and shows its
+        output. It removes leftover test_user_* users, test roles and test tables, for example
+        after "Force Stop" or a killed run.
+        """
+        if self.test_running:
+            messagebox.showwarning("Warning", "A test is running. Stop it first: the cleanup would "
+                                              "drop the objects of the running test.")
+            return
+        try:
+            connections = self.get_cleanup_connections()
+        except Exception as e:
+            messagebox.showerror("Error", f"Cannot read the connections from {self.config_path}: {e}")
+            return
+        if not connections:
+            messagebox.showwarning("Warning", "No database connection found in the configuration file. "
+                                              "Add one and click Save Configuration first.")
+            return
+        
+        all_label = "All connections"
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Manual Cleanup")
+        dialog.geometry("760x460")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        
+        top = ttk.Frame(dialog, padding=10)
+        top.pack(fill=tk.X)
+        ttk.Label(top, text="Connection:").pack(side=tk.LEFT)
+        choice = ttk.Combobox(top, width=30, state="readonly", values=[all_label] + connections)
+        choice.current(1 if len(connections) == 1 else 0)
+        choice.pack(side=tk.LEFT, padx=5)
+        start_btn = ttk.Button(top, text="Start Cleanup")
+        start_btn.pack(side=tk.LEFT, padx=5)
+        close_btn = ttk.Button(top, text="Close", command=dialog.destroy)
+        close_btn.pack(side=tk.RIGHT)
+        
+        ttk.Label(dialog, padding=(10, 0),
+                  text="Drops the generated test_user_* users, test roles and test tables.\n"
+                       "Connection settings are read from the saved configuration file.").pack(anchor=tk.W)
+        output = scrolledtext.ScrolledText(dialog, height=18, state=tk.DISABLED, wrap=tk.WORD)
+        output.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        lines = queue.Queue()
+        running = {'value': False}
+        
+        def write(text):
+            output.config(state=tk.NORMAL)
+            output.insert(tk.END, text)
+            output.see(tk.END)
+            output.config(state=tk.DISABLED)
+        
+        def poll():
+            """Show the output of the cleanup process (runs in the GUI thread)."""
+            finished = False
+            while True:
+                try:
+                    line = lines.get_nowait()
+                except queue.Empty:
+                    break
+                if line is None:
+                    finished = True
+                else:
+                    write(line)
+            if finished:
+                running['value'] = False
+                start_btn.config(state=tk.NORMAL)
+                close_btn.config(state=tk.NORMAL)
+                choice.config(state="readonly")
+                self.update_status("Manual cleanup finished")
+            elif dialog.winfo_exists():
+                dialog.after(100, poll)
+        
+        def work(targets):
+            """Run manual_cleanup.py for every target connection (background thread)."""
+            script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'manual_cleanup.py')
+            try:
+                for name in targets:
+                    lines.put(f"===== {name} =====\n")
+                    process = subprocess.Popen(
+                        [sys.executable, '-u', script, '--config', os.path.abspath(self.config_path),
+                         '--connection', name],
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+                        cwd=os.path.dirname(script))
+                    for line in process.stdout:
+                        lines.put(line)
+                    code = process.wait()
+                    lines.put(f"Finished {name}: " + ("OK" if code == 0 else f"FAILED (exit code {code})") + "\n\n")
+            except Exception as e:
+                lines.put(f"Error: {e}\n")
+            finally:
+                lines.put(None)
+        
+        def start():
+            selected = choice.get()
+            targets = connections if selected == all_label else [selected]
+            if not messagebox.askyesno(
+                    "Confirm",
+                    f"Remove all generated test objects (test_user_*, test roles, test tables) from "
+                    f"{selected.lower() if selected == all_label else repr(selected)}?",
+                    parent=dialog):
+                return
+            running['value'] = True
+            start_btn.config(state=tk.DISABLED)
+            close_btn.config(state=tk.DISABLED)
+            choice.config(state=tk.DISABLED)
+            output.config(state=tk.NORMAL)
+            output.delete('1.0', tk.END)
+            output.config(state=tk.DISABLED)
+            self.update_status("Manual cleanup running...")
+            threading.Thread(target=work, args=(targets,), daemon=True).start()
+            poll()
+        
+        start_btn.config(command=start)
+        # The window cannot be closed while the cleanup is running
+        dialog.protocol("WM_DELETE_WINDOW", lambda: None if running['value'] else dialog.destroy())
+        
     def update_status(self, message):
         """Update status bar."""
         self.status_bar.config(text=message)

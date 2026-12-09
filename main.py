@@ -9,6 +9,8 @@ import json
 import logging
 import sys
 import os
+import signal
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Dict, Any, List, Optional
@@ -78,6 +80,36 @@ def load_config(config_path: str = 'config/config.json') -> Dict[str, Any]:
     except Exception as e:
         logging.error(f"Failed to load configuration: {str(e)}")
         sys.exit(1)
+
+
+# Set when the user stops the test (SIGTERM from the GUI "Stop Test" button, or Ctrl+C).
+# The workers and the data seeding check it, so that the run ends early but still
+# cleans up the test objects and writes the reports.
+STOP_EVENT = threading.Event()
+
+
+def request_stop(signum=None, frame=None) -> None:
+    """
+    Signal handler: ask all workers to stop (graceful stop with cleanup).
+    A second Ctrl+C aborts the process immediately, without cleanup and reports.
+    """
+    if STOP_EVENT.is_set():
+        if signum == signal.SIGINT:
+            logging.error("Second Ctrl+C: aborting immediately, test objects were NOT cleaned up. "
+                          "Run 'python manual_cleanup.py' to remove them.")
+            logging.shutdown()
+            os._exit(130)
+        return
+    STOP_EVENT.set()
+    name = signal.Signals(signum).name if signum else 'stop request'
+    logging.warning(f"{name} received: stopping the test, test objects will be cleaned up "
+                    "(press Ctrl+C again to abort immediately without cleanup)")
+
+
+def install_signal_handlers() -> None:
+    """Stop gracefully on SIGTERM and on the first SIGINT (Ctrl+C). Main thread only."""
+    signal.signal(signal.SIGTERM, request_stop)
+    signal.signal(signal.SIGINT, request_stop)
 
 
 SUPPORTED_DB_TYPES = ('oracle', 'postgres', 'db2')
@@ -455,7 +487,7 @@ def run_performance_test(db_connector: DatabaseConnector, db_type: str,
         last_log_time = start_time
         
         # Run operations until time limit is reached
-        while (time.time() - start_time) < execution_time_seconds:
+        while (time.time() - start_time) < execution_time_seconds and not STOP_EVENT.is_set():
             iteration_count += 1
             # Select random operation
             operation = sql_generator.get_random_operation()
@@ -622,6 +654,8 @@ def run_performance_test(db_connector: DatabaseConnector, db_type: str,
         # Final commit
         db_connector.commit()
         total_time = time.time() - start_time
+        if STOP_EVENT.is_set():
+            logging.warning(f"Test for {connection or db_type} [{effective_worker_label}] stopped early")
         logging.info(
             f"Performance test completed for {connection or db_type} [{effective_worker_label}]: "
             f"{iteration_count} iterations in {total_time:.1f}s"
@@ -689,7 +723,7 @@ def run_ddl_dcl_worker(db_connector: DatabaseConnector, db_type: str,
                               'create_user', 'drop_user']
         
         # Run operations until time limit is reached
-        while (time.time() - start_time) < execution_time_seconds:
+        while (time.time() - start_time) < execution_time_seconds and not STOP_EVENT.is_set():
             iteration_count += 1
             
             # Select random DDL/DCL operation
@@ -862,6 +896,10 @@ def run_parallel_database_test(
             if not grant_oracle_privileges(db_config):
                 logging.warning("Failed to grant Oracle table privileges, but continuing...")
 
+        if STOP_EVENT.is_set():
+            logging.warning(f"Stop requested: skipping the test for {connection}")
+            return False
+
         create_procedures(base_connector, db_type)
         create_test_roles(base_connector, db_type)
         
@@ -878,7 +916,7 @@ def run_parallel_database_test(
         dataset_size = config['test_parameters']['dataset_size']
         logging.info(f"Populating {connection} with {dataset_size} records...")
 
-        data_populator = DataPopulator(base_connector, config['test_parameters'])
+        data_populator = DataPopulator(base_connector, config['test_parameters'], should_stop=STOP_EVENT.is_set)
         current_count = data_populator.get_record_count()
 
         if current_count >= dataset_size:
@@ -887,8 +925,14 @@ def run_parallel_database_test(
             records_to_add = dataset_size - current_count
             logging.info(f"Adding {records_to_add} records to existing {current_count} records...")
             if not data_populator.populate(records_to_add):
-                logging.error(f"Failed to populate {connection}. Skipping performance test...")
+                if STOP_EVENT.is_set():
+                    logging.warning(f"Stop requested while populating {connection}")
+                else:
+                    logging.error(f"Failed to populate {connection}. Skipping performance test...")
                 return False
+        if STOP_EVENT.is_set():
+            logging.warning(f"Stop requested: skipping the test for {connection}")
+            return False
     finally:
         base_connector.close()
 
@@ -985,6 +1029,9 @@ def run_database_with_logging(
 ) -> bool:
     """Run the test for one connection and log a start/finish banner."""
     db_type = get_db_type(connection, db_config)
+    if STOP_EVENT.is_set():
+        logging.warning(f"Stop requested: connection {connection} is skipped")
+        return False
     logging.info(f"\n{'='*80}")
     logging.info(f"Processing connection {connection} ({db_type.upper()})")
     logging.info(f"{'='*80}")
@@ -1146,6 +1193,9 @@ def main():
     console_output = config.get('output', {}).get('console_output', True)
     setup_logging(console_output)
     
+    # Stop gracefully on SIGTERM (GUI "Stop Test") and Ctrl+C: clean up and write the reports
+    install_signal_handlers()
+    
     # Override duration if specified via command line (after logging is set up)
     if args.duration:
         config['test_parameters']['execution_time_minutes'] = args.duration / 60
@@ -1225,7 +1275,10 @@ def main():
         logging.info(f"  {format_type.upper()}: {filepath}")
     
     logging.info("\n" + "="*80)
-    logging.info("PERFORMANCE TEST COMPLETED")
+    if STOP_EVENT.is_set():
+        logging.info("PERFORMANCE TEST STOPPED BY USER (test objects cleaned up)")
+    else:
+        logging.info("PERFORMANCE TEST COMPLETED")
     logging.info("="*80)
 
 

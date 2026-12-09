@@ -5,7 +5,7 @@ Populates databases with initial test data.
 
 import logging
 import random
-from typing import Dict, Any, List, Tuple
+from typing import Callable, Dict, Any, List, Optional, Tuple
 from faker import Faker
 
 from .db_connector import DatabaseConnector
@@ -15,16 +15,19 @@ from .sql_generator import SQLGenerator
 class DataPopulator:
     """Populates databases with test data."""
 
-    def __init__(self, db_connector: DatabaseConnector, config: Dict[str, Any]):
+    def __init__(self, db_connector: DatabaseConnector, config: Dict[str, Any],
+                 should_stop: Optional[Callable[[], bool]] = None):
         """
         Initialize data populator.
 
         Args:
             db_connector: Database connector instance
             config: Test configuration dictionary
+            should_stop: Optional callable; when it returns True the seeding ends early (returns False)
         """
         self.db_connector = db_connector
         self.config = config
+        self.should_stop = should_stop or (lambda: False)
         self.logger = logging.getLogger(__name__)
         self.fake = Faker()
         self.sql_generator = SQLGenerator(db_connector.db_type, config)
@@ -99,6 +102,9 @@ class DataPopulator:
     def _seed_customers(self, customer_count: int) -> bool:
         chunk_size = 5000
         for chunk_start in range(0, customer_count, chunk_size):
+            if self.should_stop():
+                self.logger.warning("Stop requested: seeding of customers ended early")
+                return False
             chunk_end = min(chunk_start + chunk_size, customer_count)
             customer_rows = []
             for i in range(chunk_start, chunk_end):
@@ -151,6 +157,9 @@ class DataPopulator:
 
         chunk_size = 5000
         for chunk_start in range(0, num_records, chunk_size):
+            if self.should_stop():
+                self.logger.warning("Stop requested: seeding of orders ended early")
+                return False
             chunk_records = min(chunk_size, num_records - chunk_start)
             
             # Get max order ID

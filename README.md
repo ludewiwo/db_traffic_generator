@@ -9,7 +9,7 @@ A multi-database traffic generator for **Oracle**, **PostgreSQL** and **IBM DB2*
 - **Dedicated DDL/DCL worker**: DDL, DCL and user/role operations run in one separate thread as the schema owner, which avoids deadlocks and duplicate object creation
 - **Configurable operation mix**: every operation type has `enabled` and `percentage`
 - **Automatic deadlock retry** with exponential backoff and jitter
-- **Automatic cleanup**: all generated tables, views, indexes, roles and users are dropped at the end of every run, also after an error or Ctrl+C (see [Automatic cleanup](#automatic-cleanup))
+- **Automatic cleanup**: all generated tables, views, indexes, roles and users are dropped at the end of every run, also after an error, Ctrl+C or the GUI "Stop Test" (see [Automatic cleanup](#automatic-cleanup))
 - **Reports**: JSON, CSV and a text summary
 - **Tkinter GUI** for configuration, starting/stopping tests, log viewing and result browsing
 - **No client installation**: Oracle (thin mode), PostgreSQL (`psycopg2-binary`) and DB2 (native `ibm_db`, no Java/JDBC)
@@ -247,7 +247,7 @@ python3 main.py --sequential-databases       # one database after another
    2. Grant the parallel users access (Oracle, DB2), create the procedures/functions (`create_procedures.sql`) and the fixed test roles (`create_test_roles.sql`).
    3. Populate the dataset with `DataPopulator`.
    4. Start the DDL/DCL worker (schema owner, one thread) and one DML worker per configured user. All run until `execution_time_minutes` has elapsed.
-3. Always, even after an error or Ctrl+C: end the metrics and run the [cleanup](#automatic-cleanup).
+3. Always, even after an error, Ctrl+C or SIGTERM: end the metrics and run the [cleanup](#automatic-cleanup).
 4. Print the summary and write the reports.
 
 ### Results
@@ -308,11 +308,13 @@ Test objects are created with these name patterns and are tracked in memory per 
 | Role | `test_role_<HHMMSS>_<nnn>` |
 | User | `test_user_<HHMMSS>_<nnn>` |
 
-`cleanup_test_objects()` in `main.py` runs in a `finally` block after the workload, so it also runs after an exception or Ctrl+C. The workers have no stop flag: after Ctrl+C the executors wait for the running workers to reach the end of `execution_time_minutes`, and only then does the cleanup start. A second Ctrl+C aborts that wait, and the cleanup then runs immediately while workers may still be running. The GUI's "Stop Test" sends SIGTERM, which ends the process without any cleanup. For each enabled database it connects as the primary user and calls `SQLGenerator.cleanup_all_test_objects()`, which drops views, indexes, tables, roles and users, and logs a summary with the number of dropped objects and errors.
+`cleanup_test_objects()` in `main.py` runs in a `finally` block after the workload, so it also runs after an exception, Ctrl+C or SIGTERM (the GUI's "Stop Test").
 
-For users, the database catalog is the source of truth. Cleanup looks up every user matching `test_user_<6 digits>_<3 digits>` (`pg_roles` on PostgreSQL, `all_users` on Oracle) and drops it. That also removes users whose in-run `DROP` failed silently and users left by an earlier aborted run. If the catalog query fails, the tracked list is used instead. Configured users such as `TEST_USER_1` do not match the pattern and are never dropped. The tracked user lists are kept per database type, so cleaning up one database does not affect another when running in parallel.
+**Stopping a run:** the first Ctrl+C or SIGTERM sets a stop flag (`STOP_EVENT` in `main.py`). The DML and DDL/DCL workers and the data seeding check it, so they end within moments instead of at the end of `execution_time_minutes`; then the cleanup runs and the reports are written for the operations done so far. The log ends with "PERFORMANCE TEST STOPPED BY USER". A **second Ctrl+C** aborts the process immediately (exit code 130) without cleanup and reports, for example when a database call hangs. For each enabled connection the cleanup connects as the primary user and calls `SQLGenerator.cleanup_all_test_objects()`, which drops views, indexes, tables, roles and users, and logs a summary with the number of dropped objects and errors.
 
-If the process is killed (`SIGKILL`, `SIGTERM` or the GUI's "Stop Test"), interrupted twice with Ctrl+C, or the database connection is lost, the cleanup cannot run. The next run's cleanup removes the leftover users, or use `manual_cleanup.py`.
+For users, the database catalog is the source of truth. Cleanup looks up every user matching `test_user_<6 digits>_<3 digits>` (`pg_roles` on PostgreSQL, `all_users` on Oracle) and drops it. That also removes users whose in-run `DROP` failed silently and users left by an earlier aborted run. If the catalog query fails, the tracked list is used instead. Configured users such as `TEST_USER_1` do not match the pattern and are never dropped. The tracked objects are kept per connection, so cleaning up one connection does not affect another when running in parallel.
+
+If the process is killed (`SIGKILL`), interrupted twice with Ctrl+C, stopped with "Force Stop" in the GUI, or the database connection is lost, the cleanup cannot run. The next run's cleanup removes the leftover users, or use `manual_cleanup.py`.
 
 To remove leftovers manually run `python3 manual_cleanup.py [--connection <name>] [--config <file>]` (default connection: `postgres`). It reads the connection data from `config/config.json`. `python3 check_test_objects.py [--connection <name>]` lists what exists on a PostgreSQL connection.
 

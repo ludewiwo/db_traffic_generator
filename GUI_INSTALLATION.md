@@ -181,12 +181,13 @@ python gui_tkinter.py
 
 **Start/Stop Tests:**
 - **Start Test**: Starts `main.py` (without arguments) in a subprocess; the settings come from `config/config.json`
-- **Stop Test**: Terminates the subprocess (SIGTERM)
+- **Stop Test**: Sends SIGTERM to the subprocess. `main.py` then stops the workers, **cleans up the test objects** (tables, views, indexes, roles, `test_user_*` users), writes the reports and ends. The button changes to **Force Stop** and **Start Test** is enabled again when the process has ended
 
-> **Important:** Stop Test ends the process immediately, so the cleanup of test objects does **not** run.
-> Generated `test_user_*` users, test roles and test tables then remain in the database.
-> Remove them with `python manual_cleanup.py` (see [README.md](README.md)). A test that ends on its own
-> (execution time elapsed) always cleans up.
+> **Force Stop:** while the test is cleaning up, a second click on the button (now labelled **Force Stop**) kills the
+> process at once, for example when a database call hangs. In that case the cleanup does **not** run and
+> `test_user_*` users, test roles and test tables stay in the database. Remove them with
+> `python manual_cleanup.py --connection <name>` (see [README.md](README.md)) or with the **Manual Cleanup...** button
+> on the Results tab.
 
 **Real-time Status:**
 - View test output in real-time
@@ -203,14 +204,15 @@ python gui_tkinter.py
 ### 4. Results Tab
 
 **Results Browser:**
-- List all available test results (left panel)
+- List all readable test results (left panel). Report files that cannot be shown are hidden, and the status bar tells you how many: reports with no operations (for example when no database could be reached), incomplete or damaged files (for example cut off when the process was killed while writing). The files stay on disk; old ones are removed by the retention setting
+- Only the summary of a report is read, so even reports of several hundred MB open at once
 - Click on a result to view details in tabular format
 - Results are stored in `results/` directory
 
 **Summary View:**
 - Overview of test execution (start time, end time, duration, total operations)
-- Tabular display of all operations by database and type
-- Columns: Database, Operation, Total, Success, Failed, Success Rate, Avg/Min/Max Time
+- Tabular display of all operations by connection and type
+- Columns: Connection, Operation, Total, Success, Failed, Success Rate, Avg/Min/Max Time
 - Click column headers to sort
 - Easy comparison of performance across operations
 
@@ -218,13 +220,14 @@ python gui_tkinter.py
 - Detailed view of individual operations (up to 10,000 records)
 - Filter by: All, Success only, or Failed only
 - Adjustable limit: 100, 500, 1000, 5000, or 10,000 records
-- Columns: Timestamp, Database, Operation, Duration, Success, Worker, Error
+- Columns: Timestamp, Connection, Database, Operation, Duration, Success, Worker, Error
 - Color-coded: Green (✓) for success, Red (✗) for failures
 - Click column headers to sort
 
 **Actions:**
 - **Refresh Results**: Update the results list
-- Select any result to view its tabular data
+- **Manual Cleanup...**: Opens a dialog to remove leftover test objects (generated `test_user_*` users, test roles and test tables), for example after **Force Stop** or a killed run. Choose one connection or **All connections** and click **Start Cleanup**; after a confirmation the dialog runs `manual_cleanup.py` for each selected connection and shows its output. The connection data is read from the saved configuration file (click **Save Configuration** first if you changed it). It is not available while a test is running, and the dialog cannot be closed while the cleanup runs
+- Select any result to view its tabular data. A report without a CSV file (output format `json` only) shows its summary and an empty operations table
 - Use filters to focus on specific operation types
 
 ## Usage Workflow
@@ -240,7 +243,7 @@ python gui_tkinter.py
 2. **Start Test** (Test Control Tab)
    - Click "Start Test"
    - Monitor real-time output
-   - Wait for completion or click "Stop Test" to terminate
+   - Wait for completion or click "Stop Test" to stop early (the test objects are cleaned up first)
 
 3. **Monitor Progress** (Monitoring Tab)
    - Click "Refresh Logs" to view detailed logs

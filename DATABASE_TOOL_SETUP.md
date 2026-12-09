@@ -165,7 +165,7 @@ tail -f logs/performance_test_*.log
 
 1. The schema is **dropped and recreated** (`sql/<db>/create_schema.sql`), procedures and test roles are created, the dataset is populated up to `dataset_size`.
 2. A DDL/DCL worker (schema owner) and one DML worker per configured user run until the time is up.
-3. The generated test objects (`test_table_*`, `test_idx_*`, `test_view_*`, `test_role_*`, `test_user_*`) are dropped, also after an error or Ctrl+C. See [Automatic cleanup](README.md#automatic-cleanup).
+3. The generated test objects (`test_table_*`, `test_idx_*`, `test_view_*`, `test_role_*`, `test_user_*`) are dropped, also after an error, Ctrl+C or the GUI "Stop Test". See [Automatic cleanup](README.md#automatic-cleanup).
 4. Reports are written to `results/`.
 
 ### Results
@@ -199,7 +199,7 @@ The test continues without role/user operations, but those operations are then r
 
 **DB2 native library errors**: `sudo apt install libxml2` (Debian/Ubuntu) or `sudo dnf install libxml2` (RHEL/Fedora). More in [INSTALL_PYTHON_ENV.md](INSTALL_PYTHON_ENV.md).
 
-**Leftover test objects after a killed run**: the next run removes leftover `test_user_*` users automatically. You can also run `python3 manual_cleanup.py [--connection <name>]`; it reads the connection data from `config/config.json`.
+**Leftover test objects after a killed run** (`kill -9`, "Force Stop", a second Ctrl+C): the next run removes leftover `test_user_*` users automatically. You can also run `python3 manual_cleanup.py [--connection <name>]`; it reads the connection data from `config/config.json`.
 
 ---
 

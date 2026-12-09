@@ -254,9 +254,9 @@ The GUI edits the connection data and these test parameters only. The `operation
 1. Go to the **Test Control** tab
 2. Click **"Start Test"**
 3. Monitor real-time output in the status area
-4. Wait for completion or click **"Stop Test"** to terminate
+4. Wait for completion or click **"Stop Test"** to stop early
 
-**"Stop Test" terminates the process immediately, so the cleanup of the generated test objects does not run.** Leftover `test_user_*` users are removed by the next run. Let a test finish whenever possible.
+"Stop Test" asks `main.py` to stop: the workers end, the generated test objects are cleaned up and the reports are written. Clicking the button a second time (**"Force Stop"**) kills the process without the cleanup; run `python manual_cleanup.py` afterwards.
 
 ### 3. Monitor Progress
 
@@ -299,7 +299,7 @@ python3 main.py --parallel-databases
 python3 main.py --sequential-databases
 ```
 
-At the end of every run the generated test objects (tables, views, indexes, roles and `test_user_*` users) are dropped, also after an error or Ctrl+C. See [README.md](README.md#automatic-cleanup).
+At the end of every run the generated test objects (tables, views, indexes, roles and `test_user_*` users) are dropped, also after an error, Ctrl+C or "Stop Test". See [README.md](README.md#automatic-cleanup).
 
 ### View Results
 
