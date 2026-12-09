@@ -148,14 +148,18 @@ python gui_tkinter.py
 
 ### 1. Configuration Tab
 
-**Database Configuration:**
-- Configure Oracle, PostgreSQL, and DB2 connections
-- Enable/disable specific databases
-- Set connection parameters (host, port, credentials)
+**Database Connections:**
+- Every entry of the `databases` section is shown as its own frame, titled `<name> (<type>)`
+- **Add Connection** asks for a connection name and a database type (Oracle, PostgreSQL, DB2). The name must be unique (not case-sensitive) and may contain letters, digits, `_`, `-` and `.`. You can add several connections of the same type
+- **Delete Connection** removes the connection after a confirmation, from the window and immediately from the configuration file. Only that connection is removed from the file; other unsaved changes in the window (for example test parameters) stay unsaved until you click **Save Configuration**. Test objects in the database are not touched
+- Enable/disable each connection, set host, port, database or service name and credentials
+- Settings the GUI does not show are kept when you save. Connections with an unknown `type` are shown nowhere and saved unchanged
+- Saving requires at least one connection and a numeric port
+- Two connections must not use the same database and schema, because each run recreates the tables
 - Automatically loads from `config/config.json`
 
 **Configure Parallel Users:**
-- Each database has a **Configure Parallel Users** button
+- Each connection has a **Configure Parallel Users** button
 - The dialog lists additional database users that run the workload concurrently with the main user
 - **Add User**, **Edit User** and **Delete User** manage the entries (username, password, user label)
 - **Save & Close** stores the list in the configuration; click **Save Configuration** afterwards to write it to disk
@@ -165,7 +169,8 @@ python gui_tkinter.py
 - Dataset size
 - Batch size (rows per batch when seeding data; capped at 500 on DB2)
 - Commit frequency
-- **Run all databases in parallel**: when checked, all enabled databases are tested at the same time; otherwise they run one after another
+- **Keep results (days)**: result files in `results/` older than this many days are deleted when a test starts (default 10, `0` keeps all files); saved as `output.retention_days`
+- **Run all databases in parallel**: when checked, all enabled connections are tested at the same time; otherwise they run one after another
 
 **Actions:**
 - **Save Configuration**: Saves all settings to `config/config.json`

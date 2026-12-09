@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [2.1.0] - 2026-12-08
 
 ### Added
+- **Several connections per database type**: every entry in `databases` is a named connection with an optional
+  `type` (`oracle`, `postgres`, `db2`); without `type` the name is the type, so existing configurations keep working.
+  The GUI has **Add Connection** and **Delete Connection**. Logs, metrics (new `connection` column in the CSV and JSON),
+  the tracking of created test objects, the cleanup, `manual_cleanup.py --connection` and
+  `check_test_objects.py --connection` all work per connection
 - **Parallel databases**: all enabled databases can be tested at the same time
   (`parallel_databases` setting, `--parallel-databases` / `--sequential-databases` CLI flags,
   "Run all databases in parallel" GUI checkbox)
@@ -18,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **GUI**: "Configure Parallel Users" dialog per database
 
 ### Changed
+- **Result files**: report files in `results/` older than `output.retention_days` (default 10 days, GUI field "Keep results (days)") are deleted at the start of every run
 - **Test user cleanup**: users generated during a run (`test_user_<HHMMSS>_<nnn>`) are now found in the
   database catalog (`pg_roles` on PostgreSQL, `all_users` on Oracle) and dropped at the end of the run.
   This also removes users whose in-run `DROP USER` failed silently. Users configured in the
@@ -43,7 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `batch_size` is now used when seeding data (capped at 500 on DB2)
-- `manual_cleanup.py` supports `--database` (postgres, oracle, db2) and `--config`
+- `manual_cleanup.py` supports `--connection` (alias `--database`) and `--config`, and works for Oracle and DB2 as well
 - `docs/code-structure.png`, `.jpg` and `.pdf` regenerated from the current diagram
 - Broken links to the non-existent `QUICKSTART.md`
 

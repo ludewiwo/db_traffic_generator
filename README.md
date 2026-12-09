@@ -42,7 +42,7 @@ db_traffic_gen_v2/
 ├── main.py                      # CLI entry point and orchestration
 ├── gui_tkinter.py               # Tkinter GUI (starts main.py as a subprocess)
 ├── run.sh                       # Launcher: activates .venv, runs main.py "$@"
-├── manual_cleanup.py            # Manual removal of leftover test objects (--database, --config)
+├── manual_cleanup.py            # Manual removal of leftover test objects (--connection, --config)
 ├── check_test_objects.py        # Lists leftover test objects (PostgreSQL, --config)
 ├── test_db2_operations.py       # Stand-alone DB2 connectivity/SQL check
 ├── test_db2_concurrency.py      # Stand-alone DB2 multi-user check
@@ -163,6 +163,7 @@ cp config/config.example.json config/config.json
     "results_dir": "results",
     "format": ["json", "csv"],
     "timestamp_format": "%Y%m%d_%H%M%S",
+    "retention_days": 10,
     "console_output": true
   }
 }
@@ -170,11 +171,32 @@ cp config/config.example.json config/config.json
 
 (`operations` is shortened here; see `config/config.example.json` for the complete list.)
 
-### Database settings
+### Database connections
+
+Every entry in `databases` is a **connection**. Its key is the connection name. By default the name is also the
+database type (`oracle`, `postgres`, `db2`). To use several connections, also of the same type, give each one its own
+name and set `type`:
+
+```json
+"databases": {
+  "pg_prod":  { "type": "postgres", "enabled": true, "host": "pg1.example.com", "port": 5432, "database": "cars", "username": "cars", "password": "..." },
+  "pg_test":  { "type": "postgres", "enabled": true, "host": "pg2.example.com", "port": 5432, "database": "cars", "username": "cars", "password": "..." },
+  "oracle":   { "enabled": true, "host": "ora.example.com", "port": 1521, "service_name": "ORCL", "username": "cars", "password": "..." }
+}
+```
+
+- The name is used in logs, reports (`connection` column in the CSV, "RESULTS BY DATABASE" in the summary) and for
+  the tracking and cleanup of test objects. Names should use letters, digits, `_`, `-` and `.`.
+- `type` is `oracle`, `postgres` or `db2`. It is optional when the name is the type.
+- Each connection runs the schema script, which drops and recreates the tables. **Two connections must therefore not
+  use the same database and schema**, or they would delete each other's data.
+
+You can add and delete connections in the GUI (**Add Connection** / **Delete Connection** on the Configuration tab).
 
 | Key | Meaning |
 |-----|---------|
-| `enabled` | Include this database in the run |
+| `type` | `oracle`, `postgres` or `db2`. Optional when the connection name is the type |
+| `enabled` | Include this connection in the run |
 | `host`, `port` | Server address |
 | `database` / `service_name` | Database name (PostgreSQL, DB2) or service name (Oracle) |
 | `username`, `password` | Primary user (schema owner) |
@@ -201,6 +223,7 @@ Passwords are stored in plain text in `config/config.json`. Keep that file out o
 | `results_dir` | `results` | Report directory |
 | `format` | `["json"]` | Any of `json`, `csv`. The text summary is always written |
 | `timestamp_format` | `%Y%m%d_%H%M%S` | Timestamp used in report file names |
+| `retention_days` | `10` | At the start of every run, report files in `results_dir` (`performance_test_*.json`, `performance_test_*.csv`, `performance_summary_*.txt`) older than this many days are deleted. `0` disables the deletion. Other files are never touched |
 | `console_output` | `true` | Log to the console and print the summary at the end. The log file is always written |
 
 ## Usage
@@ -291,7 +314,7 @@ For users, the database catalog is the source of truth. Cleanup looks up every u
 
 If the process is killed (`SIGKILL`, `SIGTERM` or the GUI's "Stop Test"), interrupted twice with Ctrl+C, or the database connection is lost, the cleanup cannot run. The next run's cleanup removes the leftover users, or use `manual_cleanup.py`.
 
-To remove leftovers manually run `python3 manual_cleanup.py [--database postgres|oracle|db2] [--config <file>]`. It reads the connection data from `config/config.json`. `python3 check_test_objects.py` lists what exists on PostgreSQL.
+To remove leftovers manually run `python3 manual_cleanup.py [--connection <name>] [--config <file>]` (default connection: `postgres`). It reads the connection data from `config/config.json`. `python3 check_test_objects.py [--connection <name>]` lists what exists on a PostgreSQL connection.
 
 Generated users get a random throw-away password, and passwords are masked in the log when a statement fails.
 

@@ -43,7 +43,8 @@ class PerformanceMetrics:
     def record_operation(self, db_type: str, operation: str, duration: float,
                         success: bool, error_message: Optional[str] = None,
                         worker_id: Optional[int] = None,
-                        worker_label: Optional[str] = None):
+                        worker_label: Optional[str] = None,
+                        connection: Optional[str] = None):
         """
         Record a single operation's metrics.
         
@@ -55,9 +56,12 @@ class PerformanceMetrics:
             error_message: Optional error message if operation failed
             worker_id: Optional parallel worker identifier
             worker_label: Optional parallel worker or username label
+            connection: Name of the configured connection (defaults to db_type)
         """
+        connection = connection or db_type
         metric = {
             'timestamp': datetime.now().isoformat(),
+            'connection': connection,
             'db_type': db_type,
             'operation': operation,
             'duration_ms': round(duration * 1000, 2),  # Convert to milliseconds
@@ -71,7 +75,7 @@ class PerformanceMetrics:
             self.metrics.append(metric)
 
             # Update summary statistics
-            key = f"{db_type}_{operation}"
+            key = (connection, operation)
             stats = self.summary_stats[key]
             stats['count'] += 1
 
@@ -107,7 +111,7 @@ class PerformanceMetrics:
         
         # Aggregate by operation type and database
         for key, stats in self.summary_stats.items():
-            db_type, operation = key.split('_', 1)
+            db_type, operation = key  # db_type holds the connection name
             
             if stats['success_count'] > 0:
                 avg_time = stats['total_time'] / stats['success_count']

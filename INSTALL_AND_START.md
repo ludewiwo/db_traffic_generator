@@ -243,7 +243,7 @@ python3 main.py --help
 
 1. Open the **Configuration** tab
 2. Enable/disable databases using checkboxes
-3. Enter connection details for each database and use **"Configure Parallel Users"** for extra users
+3. Enter the connection details for each connection, use **"Add Connection"** / **"Delete Connection"** to manage several connections (also of the same database type), and **"Configure Parallel Users"** for extra users
 4. Set test parameters (execution time, dataset size, batch size, commit frequency, "Run all databases in parallel")
 5. Click **"Save Configuration"**
 

@@ -131,6 +131,7 @@
     "results_dir": "results",
     "format": ["json", "csv"],
     "timestamp_format": "%Y%m%d_%H%M%S",
+    "retention_days": 10,
     "console_output": true
   }
 }

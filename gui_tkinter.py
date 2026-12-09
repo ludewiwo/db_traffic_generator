@@ -8,6 +8,7 @@ import tkinter as tk
 from tkinter import ttk, scrolledtext, messagebox, filedialog
 import json
 import os
+import re
 import sys
 import threading
 import subprocess
@@ -108,118 +109,232 @@ class DatabaseTestGUI:
         canvas.pack(side="left", fill="both", expand=True)
         scrollbar.pack(side="right", fill="y")
         
+    # Supported database types: label, default port and the name of the database field
+    CONNECTION_TYPES = {
+        'oracle': {'label': 'Oracle', 'port': 1521, 'db_label': 'Service Name', 'db_key': 'service_name'},
+        'postgres': {'label': 'PostgreSQL', 'port': 5432, 'db_label': 'Database', 'db_key': 'database'},
+        'db2': {'label': 'DB2', 'port': 50000, 'db_label': 'Database', 'db_key': 'database'},
+    }
+    # Settings of a connection that the GUI edits itself; all other settings are kept as they are
+    MANAGED_CONNECTION_KEYS = {'type', 'enabled', 'host', 'port', 'service_name', 'database',
+                               'username', 'password', 'schema_owner', 'parallel_users'}
+    CONNECTION_NAME_PATTERN = r'^[A-Za-z0-9_.-]{1,40}$'
+
     def create_database_configs(self, parent):
-        """Create database configuration section."""
-        # Oracle
-        oracle_frame = ttk.LabelFrame(parent, text="Oracle Database", padding=10)
-        oracle_frame.pack(fill=tk.X, padx=10, pady=5)
+        """Create the database connections section (one frame per configured connection)."""
+        self.connection_widgets = {}        # connection name -> widgets and values
+        self.unmanaged_connections = {}     # connections with an unsupported type are kept untouched
         
-        self.oracle_enabled = tk.BooleanVar()
-        ttk.Checkbutton(oracle_frame, text="Enabled", 
-                       variable=self.oracle_enabled).grid(row=0, column=0, sticky=tk.W)
+        section = ttk.LabelFrame(parent, text="Database Connections", padding=10)
+        section.pack(fill=tk.X, padx=10, pady=5)
         
-        ttk.Label(oracle_frame, text="Host:").grid(row=1, column=0, sticky=tk.W)
-        self.oracle_host = ttk.Entry(oracle_frame, width=30)
-        self.oracle_host.grid(row=1, column=1, padx=5, pady=2)
+        toolbar = ttk.Frame(section)
+        toolbar.pack(fill=tk.X)
+        ttk.Button(toolbar, text="Add Connection", command=self.add_connection).pack(side=tk.LEFT)
+        ttk.Label(toolbar, text="  Several connections of the same database type are possible."
+                  ).pack(side=tk.LEFT)
         
-        ttk.Label(oracle_frame, text="Port:").grid(row=1, column=2, sticky=tk.W)
-        self.oracle_port = ttk.Entry(oracle_frame, width=10)
-        self.oracle_port.grid(row=1, column=3, padx=5, pady=2)
+        self.connections_container = ttk.Frame(section)
+        self.connections_container.pack(fill=tk.X, pady=(5, 0))
         
-        ttk.Label(oracle_frame, text="Service Name:").grid(row=2, column=0, sticky=tk.W)
-        self.oracle_service = ttk.Entry(oracle_frame, width=30)
-        self.oracle_service.grid(row=2, column=1, padx=5, pady=2)
+    def rebuild_connection_frames(self):
+        """Create the connection frames from the loaded configuration."""
+        for widgets in self.connection_widgets.values():
+            widgets['frame'].destroy()
+        self.connection_widgets = {}
+        self.unmanaged_connections = {}
         
-        ttk.Label(oracle_frame, text="Username:").grid(row=3, column=0, sticky=tk.W)
-        self.oracle_user = ttk.Entry(oracle_frame, width=30)
-        self.oracle_user.grid(row=3, column=1, padx=5, pady=2)
+        for name, conn_config in self.config.get('databases', {}).items():
+            db_type = str(conn_config.get('type') or name).lower()
+            if db_type in self.CONNECTION_TYPES:
+                self.add_connection_frame(name, db_type, conn_config)
+            else:
+                self.unmanaged_connections[name] = conn_config
         
-        ttk.Label(oracle_frame, text="Password:").grid(row=3, column=2, sticky=tk.W)
-        self.oracle_pass = ttk.Entry(oracle_frame, width=30, show="*")
-        self.oracle_pass.grid(row=3, column=3, padx=5, pady=2)
+    def add_connection_frame(self, name, db_type, conn_config):
+        """Create the frame for one connection and register its widgets."""
+        info = self.CONNECTION_TYPES[db_type]
+        frame = ttk.LabelFrame(self.connections_container, text=f"{name} ({info['label']})", padding=10)
+        frame.pack(fill=tk.X, padx=5, pady=5)
         
-        # Parallel users button
-        ttk.Button(oracle_frame, text="Configure Parallel Users",
-                  command=lambda: self.configure_parallel_users('oracle')).grid(row=4, column=0, columnspan=2, pady=5, sticky=tk.W)
+        widgets = {
+            'frame': frame,
+            'type': db_type,
+            'enabled': tk.BooleanVar(value=bool(conn_config.get('enabled', False))),
+            'parallel_users': [dict(user) for user in conn_config.get('parallel_users', [])],
+            'extra': {k: v for k, v in conn_config.items() if k not in self.MANAGED_CONNECTION_KEYS},
+        }
         
-        # PostgreSQL
-        postgres_frame = ttk.LabelFrame(parent, text="PostgreSQL Database", padding=10)
-        postgres_frame.pack(fill=tk.X, padx=10, pady=5)
+        ttk.Checkbutton(frame, text="Enabled", variable=widgets['enabled']
+                        ).grid(row=0, column=0, sticky=tk.W)
         
-        self.postgres_enabled = tk.BooleanVar()
-        ttk.Checkbutton(postgres_frame, text="Enabled", 
-                       variable=self.postgres_enabled).grid(row=0, column=0, sticky=tk.W)
+        def add_entry(key, label, row, column, width, value, show=None):
+            ttk.Label(frame, text=label).grid(row=row, column=column, sticky=tk.W)
+            entry = ttk.Entry(frame, width=width, show=show) if show else ttk.Entry(frame, width=width)
+            entry.insert(0, str(value))
+            entry.grid(row=row, column=column + 1, padx=5, pady=2)
+            widgets[key] = entry
         
-        ttk.Label(postgres_frame, text="Host:").grid(row=1, column=0, sticky=tk.W)
-        self.postgres_host = ttk.Entry(postgres_frame, width=30)
-        self.postgres_host.grid(row=1, column=1, padx=5, pady=2)
+        add_entry('host', "Host:", 1, 0, 30, conn_config.get('host', ''))
+        add_entry('port', "Port:", 1, 2, 10, conn_config.get('port', info['port']))
+        add_entry('database', f"{info['db_label']}:", 2, 0, 30, conn_config.get(info['db_key'], ''))
+        add_entry('username', "Username:", 3, 0, 30, conn_config.get('username', ''))
+        add_entry('password', "Password:", 3, 2, 30, conn_config.get('password', ''), show="*")
         
-        ttk.Label(postgres_frame, text="Port:").grid(row=1, column=2, sticky=tk.W)
-        self.postgres_port = ttk.Entry(postgres_frame, width=10)
-        self.postgres_port.grid(row=1, column=3, padx=5, pady=2)
+        ttk.Button(frame, text="Configure Parallel Users",
+                   command=lambda n=name: self.configure_parallel_users(n)
+                   ).grid(row=4, column=0, columnspan=2, pady=5, sticky=tk.W)
+        ttk.Button(frame, text="Delete Connection",
+                   command=lambda n=name: self.delete_connection(n)
+                   ).grid(row=4, column=2, columnspan=2, pady=5, sticky=tk.E)
         
-        ttk.Label(postgres_frame, text="Database:").grid(row=2, column=0, sticky=tk.W)
-        self.postgres_db = ttk.Entry(postgres_frame, width=30)
-        self.postgres_db.grid(row=2, column=1, padx=5, pady=2)
+        self.connection_widgets[name] = widgets
         
-        ttk.Label(postgres_frame, text="Username:").grid(row=3, column=0, sticky=tk.W)
-        self.postgres_user = ttk.Entry(postgres_frame, width=30)
-        self.postgres_user.grid(row=3, column=1, padx=5, pady=2)
+    def try_add_connection(self, name, type_label):
+        """
+        Add a new, empty connection. Returns an error message if the input is invalid,
+        otherwise None.
+        """
+        name = name.strip()
+        if not re.match(self.CONNECTION_NAME_PATTERN, name):
+            return "The name must have 1-40 characters: letters, digits, '_', '-' or '.'."
+        existing = {n.lower() for n in list(self.connection_widgets) + list(self.unmanaged_connections)}
+        if name.lower() in existing:
+            return f"A connection named '{name}' already exists."
+        db_type = next((key for key, info in self.CONNECTION_TYPES.items()
+                        if info['label'] == type_label), None)
+        if db_type is None:
+            return "Please select a database type."
         
-        ttk.Label(postgres_frame, text="Password:").grid(row=3, column=2, sticky=tk.W)
-        self.postgres_pass = ttk.Entry(postgres_frame, width=30, show="*")
-        self.postgres_pass.grid(row=3, column=3, padx=5, pady=2)
+        self.add_connection_frame(name, db_type, {'enabled': True})
+        self.update_status(f"Connection '{name}' added - click Save Configuration to store it")
+        return None
         
-        # Parallel users button
-        ttk.Button(postgres_frame, text="Configure Parallel Users",
-                  command=lambda: self.configure_parallel_users('postgres')).grid(row=4, column=0, columnspan=2, pady=5, sticky=tk.W)
+    def add_connection(self):
+        """Ask for a name and a database type, then add a new connection."""
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Add Connection")
+        dialog.transient(self.root)
+        dialog.grab_set()
         
-        # DB2
-        db2_frame = ttk.LabelFrame(parent, text="DB2 Database", padding=10)
-        db2_frame.pack(fill=tk.X, padx=10, pady=5)
+        ttk.Label(dialog, text="Connection name:").grid(row=0, column=0, padx=10, pady=5, sticky=tk.W)
+        name_entry = ttk.Entry(dialog, width=30)
+        name_entry.grid(row=0, column=1, padx=10, pady=5)
         
-        self.db2_enabled = tk.BooleanVar()
-        ttk.Checkbutton(db2_frame, text="Enabled", 
-                       variable=self.db2_enabled).grid(row=0, column=0, sticky=tk.W)
+        ttk.Label(dialog, text="Database type:").grid(row=1, column=0, padx=10, pady=5, sticky=tk.W)
+        type_combo = ttk.Combobox(dialog, width=27, state="readonly",
+                                  values=[info['label'] for info in self.CONNECTION_TYPES.values()])
+        type_combo.current(1)
+        type_combo.grid(row=1, column=1, padx=10, pady=5)
         
-        ttk.Label(db2_frame, text="Host:").grid(row=1, column=0, sticky=tk.W)
-        self.db2_host = ttk.Entry(db2_frame, width=30)
-        self.db2_host.grid(row=1, column=1, padx=5, pady=2)
+        def suggest_name(event=None):
+            if name_entry.get().strip() and not getattr(name_entry, '_suggested', False):
+                return
+            type_key = next(k for k, i in self.CONNECTION_TYPES.items() if i['label'] == type_combo.get())
+            taken = {n.lower() for n in list(self.connection_widgets) + list(self.unmanaged_connections)}
+            number, suggestion = 1, type_key
+            while suggestion.lower() in taken:
+                number += 1
+                suggestion = f"{type_key}_{number}"
+            name_entry.delete(0, tk.END)
+            name_entry.insert(0, suggestion)
+            name_entry._suggested = True
         
-        ttk.Label(db2_frame, text="Port:").grid(row=1, column=2, sticky=tk.W)
-        self.db2_port = ttk.Entry(db2_frame, width=10)
-        self.db2_port.grid(row=1, column=3, padx=5, pady=2)
+        type_combo.bind('<<ComboboxSelected>>', suggest_name)
+        suggest_name()
         
-        ttk.Label(db2_frame, text="Database:").grid(row=2, column=0, sticky=tk.W)
-        self.db2_db = ttk.Entry(db2_frame, width=30)
-        self.db2_db.grid(row=2, column=1, padx=5, pady=2)
+        def create():
+            error = self.try_add_connection(name_entry.get(), type_combo.get())
+            if error:
+                messagebox.showwarning("Warning", error, parent=dialog)
+                return
+            dialog.destroy()
         
-        ttk.Label(db2_frame, text="Username:").grid(row=3, column=0, sticky=tk.W)
-        self.db2_user = ttk.Entry(db2_frame, width=30)
-        self.db2_user.grid(row=3, column=1, padx=5, pady=2)
+        buttons = ttk.Frame(dialog)
+        buttons.grid(row=2, column=0, columnspan=2, pady=10)
+        ttk.Button(buttons, text="Add", command=create).pack(side=tk.LEFT, padx=5)
+        ttk.Button(buttons, text="Cancel", command=dialog.destroy).pack(side=tk.LEFT, padx=5)
+        name_entry.focus_set()
         
-        ttk.Label(db2_frame, text="Password:").grid(row=3, column=2, sticky=tk.W)
-        self.db2_pass = ttk.Entry(db2_frame, width=30, show="*")
-        self.db2_pass.grid(row=3, column=3, padx=5, pady=2)
+    def delete_connection(self, name):
+        """Remove a connection after confirmation, also from the configuration file."""
+        if not messagebox.askyesno(
+                "Confirm",
+                f"Delete connection '{name}' from the configuration file?\n\n"
+                "Test objects in the database are not touched. "
+                "Other unsaved changes in this window are kept."):
+            return
+        self.remove_connection(name)
+        try:
+            removed = self.remove_connection_from_file(name)
+        except Exception as e:
+            messagebox.showerror("Error", f"Connection '{name}' was removed from the window, "
+                                          f"but the configuration file could not be updated: {e}")
+            return
+        self.update_status(f"Connection '{name}' deleted" +
+                           ("" if removed else " (it was not saved in the configuration file yet)"))
         
-        # Parallel users button
-        ttk.Button(db2_frame, text="Configure Parallel Users",
-                  command=lambda: self.configure_parallel_users('db2')).grid(row=4, column=0, columnspan=2, pady=5, sticky=tk.W)
+    def remove_connection(self, name):
+        """Remove the frame and the values of a connection."""
+        widgets = self.connection_widgets.pop(name, None)
+        if widgets:
+            widgets['frame'].destroy()
+        self.config.get('databases', {}).pop(name, None)
         
-    def configure_parallel_users(self, db_type):
-        """Open dialog to configure parallel users for a database."""
+    def remove_connection_from_file(self, name):
+        """
+        Delete one connection from the configuration file; nothing else in the file is changed.
+        Returns True if the connection was in the file.
+        """
+        if not os.path.exists(self.config_path):
+            return False
+        with open(self.config_path, 'r') as f:
+            file_config = json.load(f)
+        if name not in file_config.get('databases', {}):
+            return False
+        del file_config['databases'][name]
+        with open(self.config_path, 'w') as f:
+            json.dump(file_config, f, indent=2)
+        return True
+        
+    def collect_connection_config(self, name, widgets):
+        """Build the configuration of one connection from its widgets."""
+        db_type = widgets['type']
+        info = self.CONNECTION_TYPES[db_type]
+        try:
+            port = int(widgets['port'].get())
+        except ValueError:
+            raise ValueError(f"Connection '{name}': the port must be a number")
+        
+        username = widgets['username'].get()
+        conn_config = dict(widgets['extra'])
+        conn_config.update({
+            'type': db_type,
+            'enabled': widgets['enabled'].get(),
+            'host': widgets['host'].get(),
+            'port': port,
+            info['db_key']: widgets['database'].get(),
+            'username': username,
+            'password': widgets['password'].get(),
+            'schema_owner': 'public' if db_type == 'postgres' else username,
+            'parallel_users': widgets['parallel_users'],
+        })
+        return conn_config
+        
+    def configure_parallel_users(self, name):
+        """Open dialog to configure parallel users for a connection."""
         # Create new window
         dialog = tk.Toplevel(self.root)
-        dialog.title(f"Configure Parallel Users - {db_type.upper()}")
+        dialog.title(f"Configure Parallel Users - {name}")
         dialog.geometry("600x400")
         dialog.transient(self.root)
         dialog.grab_set()
         
         # Get current parallel users
-        parallel_users = self.config.get('databases', {}).get(db_type, {}).get('parallel_users', [])
+        parallel_users = [dict(user) for user in self.connection_widgets[name]['parallel_users']]
         
         # Instructions
-        ttk.Label(dialog, text=f"Configure parallel test users for {db_type.upper()}:",
+        ttk.Label(dialog, text=f"Configure parallel test users for {name}:",
                  font=('TkDefaultFont', 10, 'bold')).pack(pady=10)
         ttk.Label(dialog, text="These users will run tests concurrently with the main user.").pack()
         
@@ -365,13 +480,9 @@ class DatabaseTestGUI:
         
         def save_and_close():
             """Save parallel users to config and close dialog."""
-            if 'databases' not in self.config:
-                self.config['databases'] = {}
-            if db_type not in self.config['databases']:
-                self.config['databases'][db_type] = {}
-            
-            self.config['databases'][db_type]['parallel_users'] = parallel_users
-            messagebox.showinfo("Success", f"Parallel users for {db_type.upper()} updated!")
+            if name in self.connection_widgets:
+                self.connection_widgets[name]['parallel_users'] = parallel_users
+            messagebox.showinfo("Success", f"Parallel users for {name} updated!")
             dialog.destroy()
         
         ttk.Button(btn_frame, text="Add User", command=add_user).pack(side=tk.LEFT, padx=5)
@@ -400,9 +511,15 @@ class DatabaseTestGUI:
         self.commit_freq = ttk.Entry(params_frame, width=10)
         self.commit_freq.grid(row=1, column=3, padx=5, pady=2)
         
+        ttk.Label(params_frame, text="Keep results (days):").grid(row=2, column=0, sticky=tk.W)
+        self.retention_days = ttk.Entry(params_frame, width=10)
+        self.retention_days.grid(row=2, column=1, padx=5, pady=2)
+        ttk.Label(params_frame, text="Older result files are deleted at test start (0 = keep all)"
+                  ).grid(row=2, column=2, columnspan=2, sticky=tk.W)
+        
         self.parallel_databases = tk.BooleanVar()
         ttk.Checkbutton(params_frame, text="Run all databases in parallel",
-                        variable=self.parallel_databases).grid(row=2, column=0, columnspan=4,
+                        variable=self.parallel_databases).grid(row=3, column=0, columnspan=4,
                                                                sticky=tk.W, pady=2)
         
     def create_test_control_tab(self):
@@ -506,7 +623,7 @@ class DatabaseTestGUI:
         table_frame.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
         
         # Create Treeview
-        columns = ('Database', 'Operation', 'Total', 'Success', 'Failed', 'Success Rate',
+        columns = ('Connection', 'Operation', 'Total', 'Success', 'Failed', 'Success Rate',
                   'Avg Time (ms)', 'Min Time (ms)', 'Max Time (ms)')
         
         self.summary_tree = ttk.Treeview(table_frame, columns=columns, show='headings', height=20)
@@ -565,7 +682,7 @@ class DatabaseTestGUI:
         table_frame.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
         
         # Create Treeview
-        columns = ('Timestamp', 'Database', 'Operation', 'Duration (ms)',
+        columns = ('Timestamp', 'Connection', 'Database', 'Operation', 'Duration (ms)',
                   'Success', 'Worker', 'Error')
         
         self.ops_tree = ttk.Treeview(table_frame, columns=columns, show='headings', height=20)
@@ -573,6 +690,7 @@ class DatabaseTestGUI:
         # Define headings
         col_widths = {
             'Timestamp': 180,
+            'Connection': 120,
             'Database': 80,
             'Operation': 120,
             'Duration (ms)': 100,
@@ -620,32 +738,8 @@ class DatabaseTestGUI:
         if not self.config:
             return
             
-        # Oracle
-        oracle = self.config.get('databases', {}).get('oracle', {})
-        self.oracle_enabled.set(oracle.get('enabled', False))
-        self.oracle_host.insert(0, oracle.get('host', ''))
-        self.oracle_port.insert(0, str(oracle.get('port', 1521)))
-        self.oracle_service.insert(0, oracle.get('service_name', ''))
-        self.oracle_user.insert(0, oracle.get('username', ''))
-        self.oracle_pass.insert(0, oracle.get('password', ''))
-        
-        # PostgreSQL
-        postgres = self.config.get('databases', {}).get('postgres', {})
-        self.postgres_enabled.set(postgres.get('enabled', False))
-        self.postgres_host.insert(0, postgres.get('host', ''))
-        self.postgres_port.insert(0, str(postgres.get('port', 5432)))
-        self.postgres_db.insert(0, postgres.get('database', ''))
-        self.postgres_user.insert(0, postgres.get('username', ''))
-        self.postgres_pass.insert(0, postgres.get('password', ''))
-        
-        # DB2
-        db2 = self.config.get('databases', {}).get('db2', {})
-        self.db2_enabled.set(db2.get('enabled', False))
-        self.db2_host.insert(0, db2.get('host', ''))
-        self.db2_port.insert(0, str(db2.get('port', 50000)))
-        self.db2_db.insert(0, db2.get('database', ''))
-        self.db2_user.insert(0, db2.get('username', ''))
-        self.db2_pass.insert(0, db2.get('password', ''))
+        # Database connections
+        self.rebuild_connection_frames()
         
         # Test parameters
         params = self.config.get('test_parameters', {})
@@ -654,49 +748,21 @@ class DatabaseTestGUI:
         self.batch_size.insert(0, str(params.get('batch_size', 1000)))
         self.commit_freq.insert(0, str(params.get('commit_frequency', 100)))
         self.parallel_databases.set(bool(params.get('run_databases_in_parallel', False)))
+        self.retention_days.delete(0, tk.END)
+        self.retention_days.insert(0, str(self.config.get('output', {}).get('retention_days', 10)))
         
     def save_config_file(self):
         """Save configuration to file."""
         try:
-            # Update config from UI
-            if 'databases' not in self.config:
-                self.config['databases'] = {}
-                
-            # Oracle
-            self.config['databases']['oracle'] = {
-                'enabled': self.oracle_enabled.get(),
-                'host': self.oracle_host.get(),
-                'port': int(self.oracle_port.get()),
-                'service_name': self.oracle_service.get(),
-                'username': self.oracle_user.get(),
-                'password': self.oracle_pass.get(),
-                'schema_owner': self.oracle_user.get(),
-                'parallel_users': self.config.get('databases', {}).get('oracle', {}).get('parallel_users', [])
-            }
-            
-            # PostgreSQL
-            self.config['databases']['postgres'] = {
-                'enabled': self.postgres_enabled.get(),
-                'host': self.postgres_host.get(),
-                'port': int(self.postgres_port.get()),
-                'database': self.postgres_db.get(),
-                'username': self.postgres_user.get(),
-                'password': self.postgres_pass.get(),
-                'schema_owner': 'public',
-                'parallel_users': self.config.get('databases', {}).get('postgres', {}).get('parallel_users', [])
-            }
-            
-            # DB2
-            self.config['databases']['db2'] = {
-                'enabled': self.db2_enabled.get(),
-                'host': self.db2_host.get(),
-                'port': int(self.db2_port.get()),
-                'database': self.db2_db.get(),
-                'username': self.db2_user.get(),
-                'password': self.db2_pass.get(),
-                'schema_owner': self.db2_user.get(),
-                'parallel_users': self.config.get('databases', {}).get('db2', {}).get('parallel_users', [])
-            }
+            # Database connections: connections of an unsupported type are kept as they are
+            databases = {}
+            for name, widgets in self.connection_widgets.items():
+                databases[name] = self.collect_connection_config(name, widgets)
+            for name, conn_config in self.unmanaged_connections.items():
+                databases[name] = conn_config
+            if not databases:
+                raise ValueError("Add at least one database connection")
+            self.config['databases'] = databases
             
             # Test parameters
             if 'test_parameters' not in self.config:
@@ -707,6 +773,12 @@ class DatabaseTestGUI:
             self.config['test_parameters']['batch_size'] = int(self.batch_size.get())
             self.config['test_parameters']['commit_frequency'] = int(self.commit_freq.get())
             self.config['test_parameters']['run_databases_in_parallel'] = self.parallel_databases.get()
+            
+            # Results retention (output section)
+            retention_days = int(self.retention_days.get())
+            if retention_days < 0:
+                raise ValueError("Keep results (days) must be 0 or greater")
+            self.config.setdefault('output', {})['retention_days'] = retention_days
             
             # Save to file
             with open(self.config_path, 'w') as f:
@@ -1008,6 +1080,8 @@ class DatabaseTestGUI:
             # Add to tree
             timestamp = row.get('timestamp', '')
             db_type = row.get('db_type', '')
+            # Result files from older versions have no connection column
+            connection = row.get('connection') or db_type
             operation = row.get('operation', '')
             duration = row.get('duration_ms', '')
             worker = row.get('worker_label', '')
@@ -1027,6 +1101,7 @@ class DatabaseTestGUI:
             
             self.ops_tree.insert('', tk.END, values=(
                 timestamp,
+                connection,
                 db_type,
                 operation,
                 duration_str,

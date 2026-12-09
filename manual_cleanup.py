@@ -19,13 +19,22 @@ logger = logging.getLogger(__name__)
 parser = argparse.ArgumentParser(description='Remove leftover test objects from a database.')
 parser.add_argument('--config', default='config/config.json',
                     help='Path to the configuration file (default: config/config.json)')
-parser.add_argument('--database', choices=['postgres', 'oracle', 'db2'], default='postgres',
-                    help='Database section of the configuration to clean up (default: postgres)')
+parser.add_argument('--database', '--connection', dest='connection', default='postgres',
+                    help='Name of the connection in the "databases" section of the configuration '
+                         '(default: postgres)')
 args = parser.parse_args()
 
 # Connection data comes from the configuration file, never from this script
 with open(args.config, 'r') as config_file:
-    db_config = json.load(config_file)['databases'][args.database]
+    databases = json.load(config_file).get('databases', {})
+if args.connection not in databases:
+    sys.exit(f"Connection '{args.connection}' not found in {args.config}. "
+             f"Available: {', '.join(databases) or 'none'}")
+db_config = databases[args.connection]
+# The optional "type" setting selects oracle, postgres or db2 (default: the connection name)
+db_type = str(db_config.get('type') or args.connection).lower()
+if db_type not in ('oracle', 'postgres', 'db2'):
+    sys.exit(f"Connection '{args.connection}' has unsupported database type '{db_type}'")
 
 logger.info("=" * 80)
 logger.info("MANUAL CLEANUP OF TEST OBJECTS")
@@ -33,10 +42,10 @@ logger.info("=" * 80)
 
 try:
     # Create connector
-    connector = DatabaseConnector(args.database, db_config)
+    connector = DatabaseConnector(db_type, db_config)
     
     if connector.connect():
-        logger.info(f"Connected to {args.database} database")
+        logger.info(f"Connected to connection {args.connection} ({db_type})")
         
         # Populate the tracking lists by querying the database
         logger.info("\nQuerying database for existing test objects...")
@@ -55,17 +64,17 @@ try:
                 "AND type = 'T' AND tabname LIKE 'TEST_TABLE_%'",
                 "SELECT rolename FROM syscat.roles WHERE rolename LIKE 'TEST_ROLE_%'"),
         }
-        tables_sql, roles_sql = discovery_queries[args.database]
+        tables_sql, roles_sql = discovery_queries[db_type]
 
         success, result = connector.execute_sql(tables_sql)
         if success and result:
-            SQLGenerator._created_tables = [row[0] for row in result]
-            logger.info(f"Found {len(SQLGenerator._created_tables)} test tables")
+            SQLGenerator._created_tables[args.connection] = [row[0] for row in result]
+            logger.info(f"Found {len(result)} test tables")
 
         success, result = connector.execute_sql(roles_sql)
         if success and result:
-            SQLGenerator._created_roles = [row[0] for row in result]
-            logger.info(f"Found {len(SQLGenerator._created_roles)} test roles")
+            SQLGenerator._created_roles[args.connection] = [row[0] for row in result]
+            logger.info(f"Found {len(result)} test roles")
 
         # Test users are discovered from the catalog by cleanup_all_test_objects itself
         
@@ -73,8 +82,9 @@ try:
         logger.info("\nStarting cleanup...")
         cleanup_stats = SQLGenerator.cleanup_all_test_objects(
             connector,
-            args.database,
-            logger
+            db_type,
+            logger,
+            args.connection
         )
         
         # Report results

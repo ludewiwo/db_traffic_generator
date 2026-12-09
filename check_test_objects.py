@@ -9,11 +9,17 @@ import psycopg2
 parser = argparse.ArgumentParser(description='List leftover test objects in the PostgreSQL database.')
 parser.add_argument('--config', default='config/config.json',
                     help='Path to the configuration file (default: config/config.json)')
+parser.add_argument('--connection', default='postgres',
+                    help='Name of a PostgreSQL connection in the "databases" section (default: postgres)')
 args = parser.parse_args()
 
 # Connection data comes from the configuration file, never from this script
 with open(args.config, 'r') as config_file:
-    pg = json.load(config_file)['databases']['postgres']
+    databases = json.load(config_file).get('databases', {})
+if args.connection not in databases:
+    raise SystemExit(f"Connection '{args.connection}' not found in {args.config}. "
+                     f"Available: {', '.join(databases) or 'none'}")
+pg = databases[args.connection]
 
 conn = psycopg2.connect(
     host=pg['host'],

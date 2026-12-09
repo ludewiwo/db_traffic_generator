@@ -80,14 +80,29 @@ def load_config(config_path: str = 'config/config.json') -> Dict[str, Any]:
         sys.exit(1)
 
 
-def grant_db2_privileges(config: Dict[str, Any]) -> bool:
+SUPPORTED_DB_TYPES = ('oracle', 'postgres', 'db2')
+
+
+def get_db_type(name: str, db_config: Dict[str, Any]) -> str:
+    """
+    Return the database type of a configured connection.
+
+    A connection is an entry of the "databases" section. Its key is the connection
+    name; the optional "type" setting selects oracle, postgres or db2. Without
+    "type" the key itself is the type (e.g. "oracle"), which keeps older
+    configuration files working.
+    """
+    return str(db_config.get('type') or name).lower()
+
+
+def grant_db2_privileges(db_config: Dict[str, Any]) -> bool:
     """
     Grant privileges to DB2 parallel users after schema creation.
     This is necessary because DROP TABLE removes all privileges.
     Also grants EXECUTE privileges on all procedures and functions.
     
     Args:
-        config: Database configuration
+        db_config: Configuration of the database connection
         
     Returns:
         bool: True if privileges granted successfully
@@ -95,7 +110,6 @@ def grant_db2_privileges(config: Dict[str, Any]) -> bool:
     try:
         import ibm_db
         
-        db_config = config['databases']['db2']
         schema_owner = db_config.get('schema_owner', db_config['username']).upper()
         parallel_users = db_config.get('parallel_users', [])
         
@@ -180,14 +194,14 @@ def grant_db2_privileges(config: Dict[str, Any]) -> bool:
         return False
 
 
-def grant_oracle_privileges(config: Dict[str, Any]) -> bool:
+def grant_oracle_privileges(db_config: Dict[str, Any]) -> bool:
     """
     Grant privileges to Oracle parallel users after schema creation.
     This is necessary so parallel users can access tables owned by the schema owner.
     Also grants EXECUTE privileges on all procedures and functions.
     
     Args:
-        config: Database configuration
+        db_config: Configuration of the database connection
         
     Returns:
         bool: True if privileges granted successfully
@@ -195,7 +209,6 @@ def grant_oracle_privileges(config: Dict[str, Any]) -> bool:
     try:
         import oracledb
         
-        db_config = config['databases']['oracle']
         schema_owner = db_config.get('schema_owner', db_config['username']).upper()
         parallel_users = db_config.get('parallel_users', [])
         
@@ -387,7 +400,8 @@ def run_performance_test(db_connector: DatabaseConnector, db_type: str,
                         config: Dict[str, Any], metrics: PerformanceMetrics,
                         worker_id: int = 1, worker_label: Optional[str] = None,
                         worker_config: Optional[Dict[str, Any]] = None,
-                        exclude_ddl_dcl: bool = False) -> bool:
+                        exclude_ddl_dcl: bool = False,
+                        connection: Optional[str] = None) -> bool:
     """
     Run performance test for a single database.
     
@@ -400,6 +414,7 @@ def run_performance_test(db_connector: DatabaseConnector, db_type: str,
         worker_label: Label for logging
         worker_config: Worker-specific configuration
         exclude_ddl_dcl: If True, skip DDL/DCL operations (for parallel workers)
+        connection: Name of the configured connection (defaults to the database type)
         
     Returns:
         bool: True if successful
@@ -417,7 +432,7 @@ def run_performance_test(db_connector: DatabaseConnector, db_type: str,
         execution_time_seconds = execution_time_minutes * 60
         
         # Initialize SQL generator
-        sql_generator = SQLGenerator(db_type, test_params)
+        sql_generator = SQLGenerator(db_type, test_params, connection)
         
         # Get data populator to find max ID and customer count
         data_populator = DataPopulator(db_connector, test_params)
@@ -425,12 +440,12 @@ def run_performance_test(db_connector: DatabaseConnector, db_type: str,
         customer_count = data_populator.get_customer_count()
         
         if max_id == 0:
-            logging.warning(f"No data found in {db_type} database. Skipping performance test.")
+            logging.warning(f"No data found in {connection or db_type} database. Skipping performance test.")
             return False
         
-        effective_worker_label = worker_label or f"{db_type}-worker-{worker_id}"
+        effective_worker_label = worker_label or f"{connection or db_type}-worker-{worker_id}"
         logging.info(
-            f"Starting performance test for {db_type} [{effective_worker_label}]: "
+            f"Starting performance test for {connection or db_type} [{effective_worker_label}]: "
             f"{execution_time_minutes} minutes ({execution_time_seconds} seconds)"
         )
         
@@ -574,6 +589,7 @@ def run_performance_test(db_connector: DatabaseConnector, db_type: str,
             error_msg = None if success else str(result)
             metrics.record_operation(
                 db_type=db_type,
+                connection=connection or db_type,
                 operation=operation,
                 duration=timer.get_duration(),
                 success=success,
@@ -588,7 +604,7 @@ def run_performance_test(db_connector: DatabaseConnector, db_type: str,
                 elapsed_time = time.time() - start_time
                 remaining_time = execution_time_seconds - elapsed_time
                 logging.info(
-                    f"{db_type} [{effective_worker_label}]: Completed {iteration_count} "
+                    f"{connection or db_type} [{effective_worker_label}]: Completed {iteration_count} "
                     f"iterations in {elapsed_time:.1f}s (remaining: {remaining_time:.1f}s)"
                 )
             
@@ -598,7 +614,7 @@ def run_performance_test(db_connector: DatabaseConnector, db_type: str,
                 elapsed_time = current_time - start_time
                 remaining_time = execution_time_seconds - elapsed_time
                 logging.info(
-                    f"{db_type} [{effective_worker_label}]: Progress - {iteration_count} "
+                    f"{connection or db_type} [{effective_worker_label}]: Progress - {iteration_count} "
                     f"iterations in {elapsed_time:.1f}s (remaining: {remaining_time:.1f}s)"
                 )
                 last_log_time = current_time
@@ -607,20 +623,21 @@ def run_performance_test(db_connector: DatabaseConnector, db_type: str,
         db_connector.commit()
         total_time = time.time() - start_time
         logging.info(
-            f"Performance test completed for {db_type} [{effective_worker_label}]: "
+            f"Performance test completed for {connection or db_type} [{effective_worker_label}]: "
             f"{iteration_count} iterations in {total_time:.1f}s"
         )
         return True
         
     except Exception as e:
-        effective_worker_label = worker_label or f"{db_type}-worker-{worker_id}"
-        logging.error(f"Performance test failed for {db_type} [{effective_worker_label}]: {str(e)}")
+        effective_worker_label = worker_label or f"{connection or db_type}-worker-{worker_id}"
+        logging.error(f"Performance test failed for {connection or db_type} [{effective_worker_label}]: {str(e)}")
         return False
 
 
 def run_ddl_dcl_worker(db_connector: DatabaseConnector, db_type: str,
                        config: Dict[str, Any], metrics: PerformanceMetrics,
-                       worker_label: str = "ddl-dcl-worker") -> bool:
+                       worker_label: str = "ddl-dcl-worker",
+                       connection: Optional[str] = None) -> bool:
     """
     Run DDL/DCL operations in a single thread using the schema owner (cars user).
     This prevents deadlocks and duplicate object creation issues.
@@ -631,6 +648,7 @@ def run_ddl_dcl_worker(db_connector: DatabaseConnector, db_type: str,
         config: Test configuration
         metrics: Performance metrics collector
         worker_label: Label for logging
+        connection: Name of the configured connection (defaults to the database type)
         
     Returns:
         bool: True if successful
@@ -644,18 +662,18 @@ def run_ddl_dcl_worker(db_connector: DatabaseConnector, db_type: str,
         execution_time_seconds = execution_time_minutes * 60
         
         # Initialize SQL generator
-        sql_generator = SQLGenerator(db_type, test_params)
+        sql_generator = SQLGenerator(db_type, test_params, connection)
         
         # Get data populator to find max ID
         data_populator = DataPopulator(db_connector, test_params)
         max_id = data_populator.get_max_id()
         
         if max_id == 0:
-            logging.warning(f"No data found in {db_type} database for DDL/DCL worker. Skipping...")
+            logging.warning(f"No data found in {connection or db_type} database for DDL/DCL worker. Skipping...")
             return False
         
         logging.info(
-            f"Starting DDL/DCL worker for {db_type} [{worker_label}]: "
+            f"Starting DDL/DCL worker for {connection or db_type} [{worker_label}]: "
             f"{execution_time_minutes} minutes ({execution_time_seconds} seconds)"
         )
         
@@ -733,6 +751,7 @@ def run_ddl_dcl_worker(db_connector: DatabaseConnector, db_type: str,
             error_msg = None if success else str(result)
             metrics.record_operation(
                 db_type=db_type,
+                connection=connection or db_type,
                 operation=operation,
                 duration=timer.get_duration(),
                 success=success,
@@ -747,20 +766,20 @@ def run_ddl_dcl_worker(db_connector: DatabaseConnector, db_type: str,
                 elapsed_time = current_time - start_time
                 remaining_time = execution_time_seconds - elapsed_time
                 logging.info(
-                    f"{db_type} [{worker_label}]: Progress - {iteration_count} "
+                    f"{connection or db_type} [{worker_label}]: Progress - {iteration_count} "
                     f"DDL/DCL operations in {elapsed_time:.1f}s (remaining: {remaining_time:.1f}s)"
                 )
                 last_log_time = current_time
         
         total_time = time.time() - start_time
         logging.info(
-            f"DDL/DCL worker completed for {db_type} [{worker_label}]: "
+            f"DDL/DCL worker completed for {connection or db_type} [{worker_label}]: "
             f"{iteration_count} operations in {total_time:.1f}s"
         )
         return True
         
     except Exception as e:
-        logging.error(f"DDL/DCL worker failed for {db_type} [{worker_label}]: {str(e)}")
+        logging.error(f"DDL/DCL worker failed for {connection or db_type} [{worker_label}]: {str(e)}")
         return False
 
 
@@ -799,31 +818,36 @@ def get_database_user_configs(db_type: str, db_config: Dict[str, Any]) -> List[D
 
 
 def run_parallel_database_test(
-    db_type: str,
+    connection: str,
     db_config: Dict[str, Any],
     config: Dict[str, Any],
     metrics: PerformanceMetrics
 ) -> bool:
     """
-    Run traffic generation for one database using up to 5 users in parallel.
+    Run traffic generation for one configured connection using up to 5 users in parallel.
+
+    Args:
+        connection: Connection name (key in the "databases" section)
+        db_config: Configuration of this connection
     """
-    user_configs = get_database_user_configs(db_type, db_config)
+    db_type = get_db_type(connection, db_config)
+    user_configs = get_database_user_configs(connection, db_config)
     max_workers = min(len(user_configs), 5)
 
     logging.info(
-        f"{db_type.upper()} configured for parallel traffic with {len(user_configs)} "
+        f"{connection} ({db_type}) configured for parallel traffic with {len(user_configs)} "
         f"user(s), using {max_workers} worker(s)"
     )
 
     base_connector = DatabaseConnector(db_type, db_config)
 
     if not base_connector.connect():
-        logging.error(f"Failed to connect to {db_type}. Skipping...")
+        logging.error(f"Failed to connect to {connection}. Skipping...")
         return False
 
     try:
         if not create_schema(base_connector, db_type):
-            logging.error(f"Failed to create schema for {db_type}. Skipping...")
+            logging.error(f"Failed to create schema for {connection}. Skipping...")
             return False
 
         # Grant table privileges to parallel users after schema creation
@@ -831,11 +855,11 @@ def run_parallel_database_test(
         # or because parallel users need access to schema owner's tables (Oracle)
         if db_type == 'db2':
             logging.info("Granting table privileges to DB2 parallel users...")
-            if not grant_db2_privileges(config):
+            if not grant_db2_privileges(db_config):
                 logging.warning("Failed to grant DB2 table privileges, but continuing...")
         elif db_type == 'oracle':
             logging.info("Granting table privileges to Oracle parallel users...")
-            if not grant_oracle_privileges(config):
+            if not grant_oracle_privileges(db_config):
                 logging.warning("Failed to grant Oracle table privileges, but continuing...")
 
         create_procedures(base_connector, db_type)
@@ -844,15 +868,15 @@ def run_parallel_database_test(
         # Grant EXECUTE privileges on procedures/functions after creating them
         if db_type == 'db2':
             logging.info("Granting EXECUTE privileges on procedures/functions to DB2 parallel users...")
-            if not grant_db2_privileges(config):
+            if not grant_db2_privileges(db_config):
                 logging.warning("Failed to grant DB2 EXECUTE privileges, but continuing...")
         elif db_type == 'oracle':
             logging.info("Granting EXECUTE privileges on procedures/functions to Oracle parallel users...")
-            if not grant_oracle_privileges(config):
+            if not grant_oracle_privileges(db_config):
                 logging.warning("Failed to grant Oracle EXECUTE privileges, but continuing...")
 
         dataset_size = config['test_parameters']['dataset_size']
-        logging.info(f"Populating {db_type} with {dataset_size} records...")
+        logging.info(f"Populating {connection} with {dataset_size} records...")
 
         data_populator = DataPopulator(base_connector, config['test_parameters'])
         current_count = data_populator.get_record_count()
@@ -863,7 +887,7 @@ def run_parallel_database_test(
             records_to_add = dataset_size - current_count
             logging.info(f"Adding {records_to_add} records to existing {current_count} records...")
             if not data_populator.populate(records_to_add):
-                logging.error(f"Failed to populate {db_type}. Skipping performance test...")
+                logging.error(f"Failed to populate {connection}. Skipping performance test...")
                 return False
     finally:
         base_connector.close()
@@ -875,29 +899,30 @@ def run_parallel_database_test(
     worker_results = []  # Initialize worker_results list
     
     if not ddl_dcl_connector.connect():
-        logging.error(f"Failed to connect DDL/DCL worker for {db_type}")
+        logging.error(f"Failed to connect DDL/DCL worker for {connection}")
     else:
-        logging.info(f"Starting dedicated DDL/DCL worker for {db_type} using schema owner: {db_config.get('schema_owner', db_config.get('username'))}")
+        logging.info(f"Starting dedicated DDL/DCL worker for {connection} using schema owner: {db_config.get('schema_owner', db_config.get('username'))}")
         
         # Start DDL/DCL worker in executor
-        with ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"{db_type}_ddl_dcl") as ddl_executor:
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"{connection}_ddl_dcl") as ddl_executor:
             ddl_dcl_future = ddl_executor.submit(
                 run_ddl_dcl_worker,
                 ddl_dcl_connector,
                 db_type,
                 config,
                 metrics,
-                f"{db_type}-ddl-dcl-worker"
+                f"{connection}-ddl-dcl-worker",
+                connection
             )
             
             # Now start parallel DML workers (excluding DDL/DCL operations)
             def worker(worker_config: Dict[str, Any]) -> bool:
                 worker_id = worker_config['worker_id']
-                worker_label = worker_config.get('user_label', worker_config.get('username', f'{db_type}_worker_{worker_id}'))
+                worker_label = worker_config.get('user_label', worker_config.get('username', f'{connection}_worker_{worker_id}'))
                 worker_connector = DatabaseConnector(db_type, worker_config)
 
                 if not worker_connector.connect():
-                    logging.error(f"Worker connection failed for {db_type} [{worker_label}]")
+                    logging.error(f"Worker connection failed for {connection} [{worker_label}]")
                     return False
 
                 try:
@@ -910,12 +935,13 @@ def run_parallel_database_test(
                         worker_id=worker_id,
                         worker_label=worker_label,
                         worker_config=worker_config,
-                        exclude_ddl_dcl=True  # Parallel workers skip DDL/DCL
+                        exclude_ddl_dcl=True,  # Parallel workers skip DDL/DCL
+                        connection=connection
                     )
                 finally:
                     worker_connector.close()
 
-            with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix=f"{db_type}_traffic") as executor:
+            with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix=f"{connection}_traffic") as executor:
                 future_map = {
                     executor.submit(worker, user_config): user_config
                     for user_config in user_configs
@@ -923,27 +949,27 @@ def run_parallel_database_test(
 
                 for future in as_completed(future_map):
                     user_config = future_map[future]
-                    worker_label = user_config.get('user_label', user_config.get('username', db_type))
+                    worker_label = user_config.get('user_label', user_config.get('username', connection))
 
                     try:
                         worker_results.append(future.result())
                     except Exception as exc:
-                        logging.error(f"Unhandled worker error for {db_type} [{worker_label}]: {exc}")
+                        logging.error(f"Unhandled worker error for {connection} [{worker_label}]: {exc}")
                         worker_results.append(False)
 
             successful_workers = sum(1 for result in worker_results if result)
             logging.info(
-                f"{db_type.upper()} parallel DML execution finished: "
+                f"{connection} parallel DML execution finished: "
                 f"{successful_workers}/{len(worker_results)} workers successful"
             )
             
             # Wait for DDL/DCL worker to complete
             try:
                 ddl_dcl_result = ddl_dcl_future.result()
-                logging.info(f"{db_type.upper()} DDL/DCL worker finished: {'successful' if ddl_dcl_result else 'failed'}")
+                logging.info(f"{connection} DDL/DCL worker finished: {'successful' if ddl_dcl_result else 'failed'}")
                 worker_results.append(ddl_dcl_result)
             except Exception as exc:
-                logging.error(f"Unhandled DDL/DCL worker error for {db_type}: {exc}")
+                logging.error(f"Unhandled DDL/DCL worker error for {connection}: {exc}")
                 worker_results.append(False)
         
         ddl_dcl_connector.close()
@@ -952,29 +978,30 @@ def run_parallel_database_test(
 
 
 def run_database_with_logging(
-    db_type: str,
+    connection: str,
     db_config: Dict[str, Any],
     config: Dict[str, Any],
     metrics: PerformanceMetrics
 ) -> bool:
-    """Run the test for one database and log a start/finish banner."""
+    """Run the test for one connection and log a start/finish banner."""
+    db_type = get_db_type(connection, db_config)
     logging.info(f"\n{'='*80}")
-    logging.info(f"Processing {db_type.upper()} database")
+    logging.info(f"Processing connection {connection} ({db_type.upper()})")
     logging.info(f"{'='*80}")
 
     try:
-        success = run_parallel_database_test(db_type, db_config, config, metrics)
+        success = run_parallel_database_test(connection, db_config, config, metrics)
     except Exception as exc:
-        logging.error(f"Unhandled error in {db_type.upper()} database test: {exc}", exc_info=True)
+        logging.error(f"Unhandled error in connection {connection}: {exc}", exc_info=True)
         success = False
 
     if not success:
         logging.error(f"{'='*80}")
-        logging.error(f"FAILED TO COMPLETE {db_type.upper()} DATABASE TEST")
+        logging.error(f"FAILED TO COMPLETE TEST FOR CONNECTION {connection}")
         logging.error(f"{'='*80}")
     else:
         logging.info(f"{'='*80}")
-        logging.info(f"COMPLETED {db_type.upper()} DATABASE TEST SUCCESSFULLY")
+        logging.info(f"COMPLETED TEST FOR CONNECTION {connection} SUCCESSFULLY")
         logging.info(f"{'='*80}")
 
     return success
@@ -990,27 +1017,27 @@ def run_databases(
     Run the test for all enabled databases, one after another or all at once.
 
     Args:
-        enabled_databases: Enabled database configurations by db type
+        enabled_databases: Enabled connection configurations by connection name
         config: Full configuration
         metrics: Shared (thread-safe) performance metrics collector
         parallel: True to run all databases at the same time
 
     Returns:
-        Dict mapping db type to success flag
+        Dict mapping connection name to success flag
     """
     results: Dict[str, bool] = {}
 
     if not parallel or len(enabled_databases) < 2:
         logging.info("Database execution mode: sequential")
-        for db_type, db_config in enabled_databases.items():
-            results[db_type] = run_database_with_logging(db_type, db_config, config, metrics)
+        for connection, db_config in enabled_databases.items():
+            results[connection] = run_database_with_logging(connection, db_config, config, metrics)
         return results
 
-    logging.info(f"Database execution mode: parallel ({len(enabled_databases)} databases at the same time)")
+    logging.info(f"Database execution mode: parallel ({len(enabled_databases)} connections at the same time)")
     with ThreadPoolExecutor(max_workers=len(enabled_databases), thread_name_prefix="db") as executor:
         future_map = {
-            executor.submit(run_database_with_logging, db_type, db_config, config, metrics): db_type
-            for db_type, db_config in enabled_databases.items()
+            executor.submit(run_database_with_logging, connection, db_config, config, metrics): connection
+            for connection, db_config in enabled_databases.items()
         }
         for future in as_completed(future_map):
             results[future_map[future]] = future.result()
@@ -1066,9 +1093,10 @@ def cleanup_test_objects(enabled_databases: Dict[str, Dict[str, Any]]) -> None:
     logging.info("CLEANING UP TEST OBJECTS")
     logging.info("="*80)
 
-    for db_type, db_config in enabled_databases.items():
+    for connection, db_config in enabled_databases.items():
+        db_type = get_db_type(connection, db_config)
         try:
-            logging.info(f"\nCleaning up test objects for {db_type.upper()}...")
+            logging.info(f"\nCleaning up test objects for {connection} ({db_type})...")
 
             # Create a temporary connector for cleanup using schema owner credentials
             cleanup_connector = DatabaseConnector(db_type, db_config)
@@ -1078,7 +1106,8 @@ def cleanup_test_objects(enabled_databases: Dict[str, Dict[str, Any]]) -> None:
                     cleanup_stats = SQLGenerator.cleanup_all_test_objects(
                         cleanup_connector,
                         db_type,
-                        logging.getLogger(__name__)
+                        logging.getLogger(__name__),
+                        connection
                     )
                 finally:
                     cleanup_connector.close()
@@ -1088,17 +1117,17 @@ def cleanup_test_objects(enabled_databases: Dict[str, Dict[str, Any]]) -> None:
                                  cleanup_stats['users'])
 
                 if total_dropped > 0:
-                    logging.info(f"Successfully cleaned up {total_dropped} test objects from {db_type.upper()}")
+                    logging.info(f"Successfully cleaned up {total_dropped} test objects from {connection}")
                 else:
-                    logging.info(f"No test objects to clean up for {db_type.upper()}")
+                    logging.info(f"No test objects to clean up for {connection}")
 
                 if cleanup_stats['errors'] > 0:
                     logging.warning(f"Encountered {cleanup_stats['errors']} errors during cleanup")
             else:
-                logging.error(f"Failed to connect to {db_type.upper()} for cleanup")
+                logging.error(f"Failed to connect to {connection} for cleanup")
 
         except Exception as e:
-            logging.error(f"Error during cleanup for {db_type.upper()}: {str(e)}")
+            logging.error(f"Error during cleanup for {connection}: {str(e)}")
 
     logging.info("\n" + "="*80)
     logging.info("CLEANUP COMPLETED")
@@ -1126,20 +1155,32 @@ def main():
     logging.info("DATABASE PERFORMANCE TESTING TOOL")
     logging.info("="*80)
     
+    # Delete result files that are older than output.retention_days (default 10)
+    ReportGenerator(config.get('output', {})).cleanup_old_results()
+    
     # Initialize metrics collector
     metrics = PerformanceMetrics()
     metrics.start_test()
     
     # Get enabled databases
     databases = config.get('databases', {})
-    enabled_databases = {db_type: db_config for db_type, db_config in databases.items()
-                        if db_config.get('enabled', False)}
+    enabled_databases = {name: db_config for name, db_config in databases.items()
+                         if db_config.get('enabled', False)}
+
+    for name, db_config in enabled_databases.items():
+        if get_db_type(name, db_config) not in SUPPORTED_DB_TYPES:
+            logging.error(
+                f"Connection '{name}' has unsupported database type "
+                f"'{get_db_type(name, db_config)}' (supported: {', '.join(SUPPORTED_DB_TYPES)}). "
+                "Set \"type\" for this connection."
+            )
+            sys.exit(1)
     
     if not enabled_databases:
         logging.error("No databases enabled in configuration")
         sys.exit(1)
     
-    logging.info(f"Enabled databases: {', '.join(enabled_databases.keys())}")
+    logging.info(f"Enabled connections: {', '.join(enabled_databases.keys())}")
     
     # Decide whether the databases run one after another or all at once.
     # Command line overrides the config file; default is sequential.

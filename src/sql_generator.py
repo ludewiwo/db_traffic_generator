@@ -53,13 +53,13 @@ class SQLGenerator:
     TEST_ROLES = ['test_role_reader', 'test_role_writer', 'test_role_admin']
     TEST_USERS = ['test_user_1', 'test_user_2', 'test_user_3']
 
-    # Class-level tracking of created DDL objects (shared across all instances)
-    _created_tables = []
-    _created_views = []
-    _created_indexes = []
-    _created_roles = []
-    # Users are tracked per database type, so cleaning up one database
-    # never discards the tracking information of another one.
+    # Class-level tracking of created objects, kept per connection (the connection
+    # name from the configuration, or the database type if none is given) so that
+    # several connections - also of the same type - never mix up their objects.
+    _created_tables = defaultdict(list)
+    _created_views = defaultdict(list)
+    _created_indexes = defaultdict(list)
+    _created_roles = defaultdict(list)
     _created_users = defaultdict(list)
     # Pattern of generated user names (see generate_create_user); it deliberately
     # does not match configured users such as TEST_USER_1.
@@ -67,19 +67,42 @@ class SQLGenerator:
     _max_objects_before_cleanup = 100  # Drop objects after creating this many
     _max_roles_before_cleanup = 20  # Drop roles after creating this many
 
-    def __init__(self, db_type: str, config: Dict[str, Any]):
+    def __init__(self, db_type: str, config: Dict[str, Any], connection: Optional[str] = None):
         """
         Initialize SQL generator.
 
         Args:
             db_type: Type of database ('oracle', 'postgres', 'db2')
             config: Test configuration dictionary
+            connection: Name of the configured connection; created test objects are
+                        tracked under this name (defaults to the database type)
         """
         self.db_type = db_type.lower()
+        self.connection = connection or self.db_type
         self.config = config
         self.logger = logging.getLogger(__name__)
         self.schema_owner = self.config.get('schema_owner')
         self.operation_weights = self._calculate_operation_weights()
+
+    @property
+    def _tables(self) -> List[str]:
+        return SQLGenerator._created_tables[self.connection]
+
+    @property
+    def _views(self) -> List[str]:
+        return SQLGenerator._created_views[self.connection]
+
+    @property
+    def _indexes(self) -> List[str]:
+        return SQLGenerator._created_indexes[self.connection]
+
+    @property
+    def _roles(self) -> List[str]:
+        return SQLGenerator._created_roles[self.connection]
+
+    @property
+    def _users(self) -> List[str]:
+        return SQLGenerator._created_users[self.connection]
 
     def _qualify_name(self, object_name: str) -> str:
         """Return a fully qualified object name when a schema owner is configured."""
@@ -583,7 +606,7 @@ class SQLGenerator:
         if obj_type == 'TABLE':
             table_name = f"test_table_{timestamp}_{random_suffix}"
             # Track the created table
-            SQLGenerator._created_tables.append(table_name)
+            self._tables.append(table_name)
             
             if self.db_type == 'oracle':
                 sql = f"""
@@ -616,7 +639,7 @@ class SQLGenerator:
         elif obj_type == 'INDEX':
             index_name = f"test_idx_{timestamp}_{random_suffix}"
             # Track the created index
-            SQLGenerator._created_indexes.append(index_name)
+            self._indexes.append(index_name)
             
             # For DB2, add uniqueness to avoid SQL0605W (duplicate index definition)
             if self.db_type == 'db2':
@@ -646,7 +669,7 @@ class SQLGenerator:
         else:
             view_name = f"test_view_{timestamp}_{random_suffix}"
             # Track the created view
-            SQLGenerator._created_views.append(view_name)
+            self._views.append(view_name)
             
             sql = f"""
             CREATE VIEW {view_name} AS
@@ -670,15 +693,15 @@ class SQLGenerator:
             return sql, None
         
         # Check if we have objects to drop
-        total_objects = (len(SQLGenerator._created_tables) +
-                        len(SQLGenerator._created_views) +
-                        len(SQLGenerator._created_indexes))
+        total_objects = (len(self._tables) +
+                        len(self._views) +
+                        len(self._indexes))
         
         # If we have too many objects, prioritize dropping them
         if total_objects > SQLGenerator._max_objects_before_cleanup:
             # Drop oldest objects first (FIFO)
-            if SQLGenerator._created_views:
-                view_name = SQLGenerator._created_views.pop(0)
+            if self._views:
+                view_name = self._views.pop(0)
                 if self.db_type == 'oracle':
                     sql = f"BEGIN EXECUTE IMMEDIATE 'DROP VIEW {view_name}'; EXCEPTION WHEN OTHERS THEN NULL; END;"
                 elif self.db_type == 'db2':
@@ -688,8 +711,8 @@ class SQLGenerator:
                 self.logger.debug(f"Dropping tracked view: {view_name}")
                 return sql, None
             
-            elif SQLGenerator._created_indexes:
-                index_name = SQLGenerator._created_indexes.pop(0)
+            elif self._indexes:
+                index_name = self._indexes.pop(0)
                 if self.db_type == 'oracle':
                     sql = f"BEGIN EXECUTE IMMEDIATE 'DROP INDEX {index_name}'; EXCEPTION WHEN OTHERS THEN NULL; END;"
                 elif self.db_type == 'db2':
@@ -699,8 +722,8 @@ class SQLGenerator:
                 self.logger.debug(f"Dropping tracked index: {index_name}")
                 return sql, None
             
-            elif SQLGenerator._created_tables:
-                table_name = SQLGenerator._created_tables.pop(0)
+            elif self._tables:
+                table_name = self._tables.pop(0)
                 if self.db_type == 'oracle':
                     sql = f"BEGIN EXECUTE IMMEDIATE 'DROP TABLE {table_name}'; EXCEPTION WHEN OTHERS THEN NULL; END;"
                 elif self.db_type == 'db2':
@@ -714,8 +737,8 @@ class SQLGenerator:
         if total_objects > 0:
             obj_type = random.choice(self.DDL_OBJECTS)
             
-            if obj_type == 'VIEW' and SQLGenerator._created_views:
-                view_name = SQLGenerator._created_views.pop(0)
+            if obj_type == 'VIEW' and self._views:
+                view_name = self._views.pop(0)
                 if self.db_type == 'oracle':
                     sql = f"BEGIN EXECUTE IMMEDIATE 'DROP VIEW {view_name}'; EXCEPTION WHEN OTHERS THEN NULL; END;"
                 elif self.db_type == 'db2':
@@ -724,8 +747,8 @@ class SQLGenerator:
                     sql = f"DROP VIEW IF EXISTS {view_name} CASCADE"
                 return sql, None
             
-            elif obj_type == 'INDEX' and SQLGenerator._created_indexes:
-                index_name = SQLGenerator._created_indexes.pop(0)
+            elif obj_type == 'INDEX' and self._indexes:
+                index_name = self._indexes.pop(0)
                 if self.db_type == 'oracle':
                     sql = f"BEGIN EXECUTE IMMEDIATE 'DROP INDEX {index_name}'; EXCEPTION WHEN OTHERS THEN NULL; END;"
                 elif self.db_type == 'db2':
@@ -734,8 +757,8 @@ class SQLGenerator:
                     sql = f"DROP INDEX IF EXISTS {index_name}"
                 return sql, None
             
-            elif obj_type == 'TABLE' and SQLGenerator._created_tables:
-                table_name = SQLGenerator._created_tables.pop(0)
+            elif obj_type == 'TABLE' and self._tables:
+                table_name = self._tables.pop(0)
                 if self.db_type == 'oracle':
                     sql = f"BEGIN EXECUTE IMMEDIATE 'DROP TABLE {table_name}'; EXCEPTION WHEN OTHERS THEN NULL; END;"
                 elif self.db_type == 'db2':
@@ -871,7 +894,7 @@ class SQLGenerator:
         role_name = f"test_role_{datetime.now().strftime('%H%M%S')}_{random.randint(100, 999)}"
         
         # Track the created role
-        SQLGenerator._created_roles.append(role_name)
+        self._roles.append(role_name)
         
         if self.db_type == 'postgres':
             sql = f"CREATE ROLE {role_name}"
@@ -888,9 +911,9 @@ class SQLGenerator:
         Drops oldest roles first to prevent accumulation.
         """
         # Check if we have roles to drop
-        if SQLGenerator._created_roles:
+        if self._roles:
             # Drop oldest role first (FIFO)
-            role_name = SQLGenerator._created_roles.pop(0)
+            role_name = self._roles.pop(0)
             
             if self.db_type == 'postgres':
                 sql = f"DROP ROLE IF EXISTS {role_name}"
@@ -926,7 +949,7 @@ class SQLGenerator:
         user_name = f"test_user_{datetime.now().strftime('%H%M%S')}_{random.randint(100, 999)}"
         
         # Track the created user
-        SQLGenerator._created_users[self.db_type].append(user_name)
+        self._users.append(user_name)
         
         # Random throw-away password (starts with a letter, alphanumeric only: valid for
         # Oracle and PostgreSQL). The user is dropped at the end of the run.
@@ -952,9 +975,9 @@ class SQLGenerator:
             return sql, None
         
         # Check if we have users to drop
-        if SQLGenerator._created_users[self.db_type]:
+        if self._users:
             # Drop oldest user first (FIFO)
-            user_name = SQLGenerator._created_users[self.db_type].pop(0)
+            user_name = self._users.pop(0)
             
             if self.db_type == 'postgres':
                 sql = f"DROP USER IF EXISTS {user_name}"
@@ -996,7 +1019,8 @@ class SQLGenerator:
         return [row[0] for row in (result or [])]
 
     @classmethod
-    def cleanup_all_test_objects(cls, db_connector, db_type: str, logger) -> Dict[str, int]:
+    def cleanup_all_test_objects(cls, db_connector, db_type: str, logger,
+                                 connection: Optional[str] = None) -> Dict[str, int]:
         """
         Clean up all test objects created during the test run.
         This should be called at the end of testing to prevent database storage bloat.
@@ -1005,6 +1029,8 @@ class SQLGenerator:
             db_connector: Database connector instance
             db_type: Database type ('oracle', 'postgres', 'db2')
             logger: Logger instance
+            connection: Name of the configured connection whose tracked objects are
+                        dropped (defaults to the database type)
             
         Returns:
             Dict with counts of dropped objects by type
@@ -1018,15 +1044,22 @@ class SQLGenerator:
             'errors': 0
         }
         
+        key = connection or db_type
+        tables = cls._created_tables[key]
+        views = cls._created_views[key]
+        indexes = cls._created_indexes[key]
+        roles = cls._created_roles[key]
+        users = cls._created_users[key]
+        
         logger.info(f"Starting cleanup of test objects for {db_type}...")
-        logger.info(f"  Tables to drop: {len(cls._created_tables)}")
-        logger.info(f"  Views to drop: {len(cls._created_views)}")
-        logger.info(f"  Indexes to drop: {len(cls._created_indexes)}")
-        logger.info(f"  Roles to drop: {len(cls._created_roles)}")
-        logger.info(f"  Users to drop: {len(cls._created_users[db_type])}")
+        logger.info(f"  Tables to drop: {len(tables)}")
+        logger.info(f"  Views to drop: {len(views)}")
+        logger.info(f"  Indexes to drop: {len(indexes)}")
+        logger.info(f"  Roles to drop: {len(roles)}")
+        logger.info(f"  Users to drop: {len(users)}")
         
         # Drop views first (they may depend on tables)
-        for view_name in list(cls._created_views):
+        for view_name in list(views):
             try:
                 if db_type == 'oracle':
                     sql = f"DROP VIEW {view_name}"
@@ -1047,7 +1080,7 @@ class SQLGenerator:
                 cleanup_stats['errors'] += 1
         
         # Drop indexes
-        for index_name in list(cls._created_indexes):
+        for index_name in list(indexes):
             try:
                 if db_type == 'oracle':
                     sql = f"DROP INDEX {index_name}"
@@ -1068,7 +1101,7 @@ class SQLGenerator:
                 cleanup_stats['errors'] += 1
         
         # Drop tables
-        for table_name in list(cls._created_tables):
+        for table_name in list(tables):
             try:
                 if db_type == 'oracle':
                     sql = f"DROP TABLE {table_name} CASCADE CONSTRAINTS"
@@ -1089,7 +1122,7 @@ class SQLGenerator:
                 cleanup_stats['errors'] += 1
         
         # Drop roles
-        for role_name in list(cls._created_roles):
+        for role_name in list(roles):
             try:
                 if db_type == 'postgres':
                     sql = f"DROP ROLE IF EXISTS {role_name}"
@@ -1116,7 +1149,7 @@ class SQLGenerator:
         if db_type != 'db2':
             users_to_drop = cls._find_generated_users(db_connector, db_type, logger)
             if users_to_drop is None:
-                users_to_drop = list(cls._created_users[db_type])
+                users_to_drop = list(users)
             for user_name in users_to_drop:
                 try:
                     if db_type == 'postgres':
@@ -1136,11 +1169,11 @@ class SQLGenerator:
                     cleanup_stats['errors'] += 1
         
         # Clear the tracking lists
-        cls._created_tables.clear()
-        cls._created_views.clear()
-        cls._created_indexes.clear()
-        cls._created_roles.clear()
-        cls._created_users[db_type].clear()
+        tables.clear()
+        views.clear()
+        indexes.clear()
+        roles.clear()
+        users.clear()
         
         logger.info(f"Cleanup completed for {db_type}:")
         logger.info(f"  Tables dropped: {cleanup_stats['tables']}")

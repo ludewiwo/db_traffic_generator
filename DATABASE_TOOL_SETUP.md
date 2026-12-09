@@ -199,7 +199,7 @@ The test continues without role/user operations, but those operations are then r
 
 **DB2 native library errors**: `sudo apt install libxml2` (Debian/Ubuntu) or `sudo dnf install libxml2` (RHEL/Fedora). More in [INSTALL_PYTHON_ENV.md](INSTALL_PYTHON_ENV.md).
 
-**Leftover test objects after a killed run**: the next run removes leftover `test_user_*` users automatically. You can also run `python3 manual_cleanup.py [--database postgres|oracle|db2]`; it reads the connection data from `config/config.json`.
+**Leftover test objects after a killed run**: the next run removes leftover `test_user_*` users automatically. You can also run `python3 manual_cleanup.py [--connection <name>]`; it reads the connection data from `config/config.json`.
 
 ---
 

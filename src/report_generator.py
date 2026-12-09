@@ -3,12 +3,14 @@ Report Generator
 Generates performance test reports in various formats.
 """
 
+import glob
 import json
 import csv
 import logging
 from typing import Dict, Any, List
 from datetime import datetime
 import os
+import time
 
 
 class ReportGenerator:
@@ -25,10 +27,57 @@ class ReportGenerator:
         self.logger = logging.getLogger(__name__)
         self.results_dir = config.get('results_dir', 'results')
         self.timestamp_format = config.get('timestamp_format', '%Y%m%d_%H%M%S')
+        # Result files older than this many days are deleted (0 disables the deletion)
+        self.retention_days = config.get('retention_days', 10)
         
         # Create results directory if it doesn't exist
         os.makedirs(self.results_dir, exist_ok=True)
     
+    # File name patterns of the reports written by this class. Only these are ever deleted.
+    RESULT_FILE_PATTERNS = (
+        'performance_test_*.json',
+        'performance_test_*.csv',
+        'performance_summary_*.txt',
+    )
+
+    def cleanup_old_results(self) -> int:
+        """
+        Delete result files older than `retention_days` (by modification time).
+
+        Only regular files that match the report file name patterns inside the
+        results directory are considered, so other files are never touched.
+
+        Returns:
+            int: Number of deleted files
+        """
+        try:
+            retention_days = float(self.retention_days)
+        except (TypeError, ValueError):
+            self.logger.warning(f"Invalid retention_days value {self.retention_days!r}; "
+                                "old result files are not deleted")
+            return 0
+        if retention_days <= 0:
+            return 0
+
+        cutoff = time.time() - retention_days * 86400
+        deleted = 0
+        for pattern in self.RESULT_FILE_PATTERNS:
+            for filepath in glob.glob(os.path.join(glob.escape(self.results_dir), pattern)):
+                try:
+                    if os.path.islink(filepath) or not os.path.isfile(filepath):
+                        continue
+                    if os.path.getmtime(filepath) < cutoff:
+                        os.remove(filepath)
+                        deleted += 1
+                        self.logger.debug(f"Deleted old result file: {filepath}")
+                except OSError as e:
+                    self.logger.warning(f"Could not delete old result file {filepath}: {e}")
+
+        if deleted:
+            self.logger.info(f"Deleted {deleted} result file(s) older than "
+                             f"{retention_days:g} days from {self.results_dir}")
+        return deleted
+
     def generate_reports(self, summary: Dict[str, Any], metrics: List[Dict[str, Any]]) -> Dict[str, str]:
         """
         Generate all configured report formats.
